@@ -310,6 +310,12 @@
       flex: 1;
     }
 
+    .toolbar-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
     button,
     select,
     input,
@@ -355,6 +361,14 @@
       opacity: 0.45;
       border-color: var(--border);
       color: var(--text-muted);
+    }
+
+    .compact-icon {
+      display: none;
+    }
+
+    .compact-label {
+      display: inline;
     }
 
     select,
@@ -694,6 +708,7 @@
         overflow-x: visible;
         white-space: nowrap;
         scrollbar-width: none;
+        justify-content: flex-start;
       }
 
       #toolbar::-webkit-scrollbar {
@@ -724,12 +739,36 @@
         display: none;
       }
 
-      .upload-menu,
+      .toolbar-actions {
+        flex: 1 1 auto;
+        margin-left: auto;
+        justify-content: flex-end;
+        gap: 0.35rem;
+      }
+
+      .toolbar-actions .upload-menu,
+      .toolbar-actions #library-trigger,
+      .toolbar-actions #settings-btn {
+        flex: 0 0 46px;
+        width: 46px;
+        min-width: 46px;
+      }
+
+      .compact-icon {
+        display: inline;
+        font-size: 1.2rem;
+        line-height: 1;
+      }
+
+      .toolbar-actions .compact-label {
+        display: none;
+      }
+
+      #upload-trigger,
       #library-trigger,
-      #settings-btn,
-      #fullscreen-btn,
-      #hide-toolbar-btn {
-        flex: 1 1 calc(33.333% - 0.35rem);
+      #settings-btn {
+        padding-inline: 0;
+        justify-content: center;
       }
 
       #hide-toolbar-btn,
@@ -819,18 +858,6 @@
         flex: 1 1 100%;
         text-align: center;
         padding: 0.2rem 0;
-      }
-
-      .upload-menu,
-      #library-trigger,
-      #settings-btn,
-      #fullscreen-btn,
-      #hide-toolbar-btn {
-        flex: 1 1 calc(50% - 0.35rem);
-      }
-
-      #mobile-menu-btn {
-        flex: 0 0 46px;
       }
 
       .upload-menu-panel {
@@ -1363,16 +1390,27 @@
 
         <input type="file" id="upload-btn" accept=".pdf,.epub,.txt,.md,.markdown,.mobi,.azw,.azw3,.rtf,.html,.htm,.xml,.json,.log,.csv" style="display:none">
         <button id="toc-toggle" title="Toggle contents">Contents</button>
+        <div class="toolbar-actions">
         <div class="upload-menu">
-          <button id="upload-trigger" aria-haspopup="true" aria-expanded="false">Upload</button>
+          <button id="upload-trigger" aria-haspopup="true" aria-expanded="false" aria-label="Upload">
+            <span class="compact-icon" aria-hidden="true">+</span>
+            <span class="compact-label">Upload</span>
+          </button>
           <div id="upload-menu" class="upload-menu-panel hidden" role="menu" aria-label="Add content">
             <button id="upload-file-action" type="button" role="menuitem">Open File</button>
             <button id="upload-paste-action" type="button" role="menuitem">Paste Text</button>
             <button id="upload-search-action" type="button" role="menuitem">Search</button>
           </div>
         </div>
-        <button id="library-trigger">History</button>
-        <button id="settings-btn">Settings</button>
+        <button id="library-trigger" aria-label="History">
+          <span class="compact-icon" aria-hidden="true">↺</span>
+          <span class="compact-label">History</span>
+        </button>
+        <button id="settings-btn" aria-label="Settings">
+          <span class="compact-icon" aria-hidden="true">⚙</span>
+          <span class="compact-label">Settings</span>
+        </button>
+        </div>
 
         <select id="ai-btn" class="ai-btn hidden" title="Slopify">
           <option value="">Slopify</option>
@@ -1505,6 +1543,6 @@
 
   <button id="restore-toolbar-btn" title="Show top bar">Show Top Bar</button>
 
-  <script type="module" src="src/main.js?v=12"></script>
+  <script type="module" src="src/main.js?v=14"></script>
 </body>
 </html>

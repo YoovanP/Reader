@@ -1,4 +1,4 @@
-const CACHE_NAME = 'readrot-v12';
+const CACHE_NAME = 'readrot-v14';
 const APP_SHELL = [
   './',
   './index.html',
