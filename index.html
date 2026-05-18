@@ -123,6 +123,50 @@
       background: var(--accent);
     }
 
+    @keyframes soft-pop {
+      from {
+        opacity: 0;
+        transform: translateY(-4px) scale(0.98);
+      }
+      to {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+      }
+    }
+
+    @keyframes drawer-in {
+      from {
+        opacity: 0;
+        transform: translateX(18px);
+      }
+      to {
+        opacity: 1;
+        transform: translateX(0);
+      }
+    }
+
+    @keyframes panel-rise {
+      from {
+        opacity: 0;
+        transform: translateY(12px) scale(0.985);
+      }
+      to {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+      }
+    }
+
+    @keyframes sidebar-in {
+      from {
+        opacity: 0;
+        transform: translateX(-14px);
+      }
+      to {
+        opacity: 1;
+        transform: translateX(0);
+      }
+    }
+
     #toc-sidebar {
       width: 320px;
       background: var(--surface);
@@ -135,6 +179,7 @@
 
     #toc-sidebar.visible {
       display: flex;
+      animation: sidebar-in 160ms ease-out;
     }
 
     #toc-toggle {
@@ -163,6 +208,7 @@
 
     #settings-drawer.visible {
       display: flex;
+      animation: drawer-in 170ms ease-out;
     }
 
     .drawer-header {
@@ -280,6 +326,8 @@
       border: 1px solid var(--border);
       border-radius: 8px;
       box-shadow: 0 18px 42px rgba(0,0,0,0.4);
+      transform-origin: top left;
+      animation: soft-pop 130ms ease-out;
     }
 
     .upload-menu-panel.hidden {
@@ -347,13 +395,22 @@
 
     button {
       cursor: pointer;
-      transition: border-color var(--transition), color var(--transition), background var(--transition);
+      transition:
+        border-color var(--transition),
+        color var(--transition),
+        background var(--transition),
+        transform 120ms ease,
+        box-shadow 120ms ease;
     }
 
     button:hover,
     button.active {
       border-color: var(--accent);
       color: var(--accent);
+    }
+
+    button:active {
+      transform: translateY(1px) scale(0.98);
     }
 
     button:disabled {
@@ -754,6 +811,14 @@
         min-width: 46px;
       }
 
+      .toolbar-actions #upload-trigger:hover,
+      .toolbar-actions #library-trigger:hover,
+      .toolbar-actions #settings-btn:hover {
+        background: rgba(200, 169, 110, 0.08);
+        box-shadow: 0 8px 18px rgba(0, 0, 0, 0.22);
+        transform: translateY(-1px);
+      }
+
       .compact-icon {
         display: inline;
         font-size: 1.2rem;
@@ -1024,6 +1089,7 @@
 
     #paste-overlay.visible {
       display: flex;
+      animation: soft-pop 150ms ease-out;
     }
 
     #library-overlay {
@@ -1041,6 +1107,7 @@
 
     #library-overlay.visible {
       display: flex;
+      animation: soft-pop 150ms ease-out;
     }
 
     #paste-container,
@@ -1058,6 +1125,11 @@
 
     #library-container {
       max-width: 760px;
+    }
+
+    #paste-overlay.visible #paste-container,
+    #library-overlay.visible #library-container {
+      animation: panel-rise 170ms ease-out;
     }
 
     .paste-header,
@@ -1217,6 +1289,17 @@
         grid-template-columns: 1fr;
         flex-direction: column;
         align-items: stretch;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *,
+      *::before,
+      *::after {
+        animation-duration: 1ms !important;
+        animation-iteration-count: 1 !important;
+        scroll-behavior: auto !important;
+        transition-duration: 1ms !important;
       }
     }
   </style>
@@ -1543,6 +1626,6 @@
 
   <button id="restore-toolbar-btn" title="Show top bar">Show Top Bar</button>
 
-  <script type="module" src="src/main.js?v=14"></script>
+  <script type="module" src="src/main.js?v=15"></script>
 </body>
 </html>
