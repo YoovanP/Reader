@@ -293,10 +293,34 @@ describe('SourceManager.search', () => {
     expect(result.entries[1].title).toBe('Alice & Wonderland');
   });
 
-  it('reads Standard Ebooks Atom entries', async () => {
+  it('replaces numeric character references outside Unicode', async () => {
+    const fetchImpl = vi.fn(async () =>
+      jsonResponse({
+        results: [{ id: 11, title: 'Alice &#1114112; Wonderland', authors: [] }],
+      }),
+    );
+    const result = await SourceManager.search('gutenberg', 'alice', { fetchImpl });
+    expect(result.entries[0].title).toBe('Alice \uFFFD Wonderland');
+  });
+
+  it('offers a direct URL fallback for browser-filtered catalog redirects', async () => {
+    const fetchImpl = vi.fn(async () => ({
+      type: 'opaqueredirect',
+      status: 0,
+      headers: new Headers(),
+    }));
+    await expect(
+      SourceManager.search('standard-ebooks', 'alice', { fetchImpl }),
+    ).rejects.toMatchObject({
+      code: CODES.REDIRECTED,
+      message: expect.stringContaining('final HTTPS URL'),
+    });
+  });
+
+  it('reads Standard Ebooks Atom entries from the OPDS endpoint', async () => {
     const fetchImpl = vi.fn(async () => textResponse(OPDS_ATOM));
     const result = await SourceManager.search('standard-ebooks', 'eliot', { fetchImpl });
-    expect(fetchImpl.mock.calls[0][0]).toBe('https://standardebooks.org/feeds/atom/all');
+    expect(fetchImpl.mock.calls[0][0]).toBe('https://standardebooks.org/feeds/opds');
     expect(result.officialUrl).toBe('https://standardebooks.org/ebooks?query=eliot');
     expect(result.entries).toHaveLength(2);
     expect(result.entries[0]).toEqual({

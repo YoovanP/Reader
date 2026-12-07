@@ -5,7 +5,7 @@ import { SOURCE_PROVIDERS } from './providers.js';
  *
  * Built-in sources:
  * - Project Gutenberg through the public Gutendex catalog (JSON).
- * - Standard Ebooks through its public Atom catalog.
+ * - Standard Ebooks through its OPDS catalog.
  *
  * User sources:
  * - HTTPS-only OPDS endpoints saved in localStorage under `readrot-source-custom-v1`.
@@ -45,6 +45,7 @@ export const CATALOG_ERROR_CODES = Object.freeze({
   AUTH_REQUIRED: 'AUTH_REQUIRED',
   CORS: 'CORS',
   HTTP: 'HTTP',
+  REDIRECTED: 'REDIRECTED',
   TOO_LARGE: 'TOO_LARGE',
   INVALID_RESPONSE: 'INVALID_RESPONSE',
 });
@@ -57,6 +58,8 @@ const ERROR_MESSAGES = {
     'The catalog did not allow this browser request. Open the official catalog in a new tab instead.',
   [CATALOG_ERROR_CODES.AUTH_REQUIRED]:
     'This catalog requires membership or sign-in. Sign in with its provider and try again, or use the official catalog link.',
+  [CATALOG_ERROR_CODES.REDIRECTED]:
+    'The catalog redirects to another address. Open it in your browser and use the final HTTPS URL.',
   [CATALOG_ERROR_CODES.INVALID_RESPONSE]: 'The catalog returned a response ReadRot could not read.',
   [CATALOG_ERROR_CODES.TOO_LARGE]: 'The catalog response is larger than the 2 MB safety limit.',
   [CATALOG_ERROR_CODES.ABORTED]: 'The catalog request was cancelled.',
@@ -139,11 +142,16 @@ function isAbortError(error) {
   return error?.name === 'AbortError';
 }
 
+function decodeCodePoint(value) {
+  if (value <= 0 || value > 0x10ffff || (value >= 0xd800 && value <= 0xdfff)) return '\uFFFD';
+  return String.fromCodePoint(value);
+}
+
 function decodeEntities(value) {
   return String(value)
     .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
-    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
-    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(Number(dec)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => decodeCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, dec) => decodeCodePoint(Number(dec)))
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
@@ -382,7 +390,11 @@ async function fetchCatalogText(url, options) {
         throw mapError(error);
       }
 
-      if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) {
+      if (response.type === 'opaqueredirect') {
+        throw catalogError(CATALOG_ERROR_CODES.REDIRECTED, { providerId });
+      }
+
+      if (response.status >= 300 && response.status < 400) {
         const location = response.headers?.get?.('location');
         const next = safeLink(location, currentUrl);
         if (!next || redirects >= CATALOG_MAX_REDIRECTS) {
