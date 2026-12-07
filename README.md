@@ -19,19 +19,24 @@ It runs fully in the browser with no backend.
 
 ## Run locally
 
-Use any static server from the project root.
+Install the development dependency and start the static server:
 
-### Option 1: http-server
-
-```bash
-npx http-server -p 8080
+```sh
+npm install
+npm run dev
 ```
 
 Then open `http://localhost:8080`.
 
-### Option 2: VS Code Live Server
+VS Code Live Server also works because the app has no build step.
 
-Open `index.html` with Live Server.
+## Validate changes
+
+```sh
+npm run check
+```
+
+This checks every JavaScript file, verifies local imports and service-worker shell paths, and runs the unit tests.
 
 ## Deploy to Cloudflare Pages
 
@@ -60,13 +65,15 @@ src/
   main.js
   parser/
   modes/
-  ai/
   ui/
   utils/
+scripts/
+test/
 ```
 
 ## Notes
 
-- API keys (Gemini/OpenAI/OpenRouter) are stored in browser storage only.
 - History is local-only and stored in IndexedDB. It can be disabled in Settings.
+- Imported HTML is sanitized, while pasted and PDF-extracted text is escaped before rendering.
 - EPUB parsing uses robust fallback logic for compatibility across different EPUB files.
+- PDFs are parsed one page at a time, preserve outline labels when available, and fall back to a readable page image for scanned pages without selectable text.

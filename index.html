@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdnjs.cloudflare.com https://cdn.jsdelivr.net; worker-src 'self' blob: https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' blob: data:; connect-src 'self' https:; object-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="theme-color" content="#101010">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -13,9 +14,9 @@
   <link rel="icon" href="icons/readrot.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/epubjs/dist/epub.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" integrity="sha384-/1qUCSGwTur9vjf/z9lmu/eCUYbpOTgSjmpbMQZ1/CtX2v/WcAIKqRv+U1DUCG6e" crossorigin="anonymous"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js" integrity="sha384-+mbV2IY1Zk/X1p/nWllGySJSUN8uMs+gUAN10Or95UBH0fpj6GfKgPmgC5EXieXG" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/epubjs@0.3.93/dist/epub.min.js" integrity="sha384-ZqmkDa/1AGF4SKdSmXgEG+3G+Gsb6yNqUSq2Mqp0jDf1GWk+UY5eNbEd7hgwiywI" crossorigin="anonymous"></script>
   <link href="https://fonts.googleapis.com/css2?family=Lora:ital,wght@0,400;0,600;1,400&family=JetBrains+Mono:wght@400;500&family=Playfair+Display:wght@700&display=swap" rel="stylesheet">
 
   <style>
@@ -24,7 +25,8 @@
       --surface: #1a1a1a;
       --text: #e8e2d9;
       --text-muted: #888;
-      --accent: #c8a96e;
+      --accent-base: #c8a96e;
+      --accent: var(--accent-base);
       --danger: #e05c4b;
       --border: #2a2a2a;
       --reading-width: 680px;
@@ -45,8 +47,11 @@
       --bg: #f5f0e8;
       --surface: #fffdf8;
       --text: #1a1a1a;
+      --text-muted: #5f5b54;
       --font-color: #1a1a1a;
       --border: #ddd;
+      --accent: #765f32;
+      --accent: color-mix(in srgb, var(--accent-base) 58%, #000);
     }
 
     * {
@@ -253,8 +258,7 @@
       overscroll-behavior: contain;
     }
 
-    .settings-panel,
-    #keys-section {
+    .settings-panel {
       flex: 0 0 auto;
       overflow: visible;
       padding-bottom: 1rem;
@@ -455,6 +459,52 @@
       touch-action: pan-y;
     }
 
+    #reader-notice {
+      position: sticky;
+      top: 0.75rem;
+      z-index: 5;
+      width: min(680px, calc(100% - 2rem));
+      margin: 0.75rem auto -2.5rem;
+      padding: 0.55rem 0.75rem;
+      border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
+      border-radius: var(--radius);
+      background: color-mix(in srgb, var(--surface) 94%, var(--accent));
+      color: var(--text-muted);
+      font-size: 0.8rem;
+      text-align: center;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
+    }
+
+    #classic-reader .pdf-page-empty {
+      padding: 1rem;
+      border: 1px dashed var(--border);
+      border-radius: var(--radius);
+      color: var(--text-muted);
+      font-size: 0.9rem;
+      text-align: center;
+    }
+
+    #classic-reader .pdf-page-image {
+      margin: 0 auto var(--paragraph-spacing);
+      text-align: center;
+    }
+
+    #classic-reader .pdf-page-image img {
+      display: block;
+      width: 100%;
+      max-height: 78vh;
+      object-fit: contain;
+      border: 1px solid var(--border);
+      background: #fff;
+      box-shadow: 0 8px 22px rgba(0, 0, 0, 0.2);
+    }
+
+    #classic-reader .pdf-page-image figcaption {
+      margin-top: 0.5rem;
+      color: var(--text-muted);
+      font-size: 0.75rem;
+    }
+
     #drop-zone {
       position: absolute;
       inset: 1rem;
@@ -526,7 +576,7 @@
     }
 
     #classic-reader a:hover {
-      color: #e8c98a;
+      color: color-mix(in srgb, var(--accent) 78%, var(--text));
       text-decoration-color: rgba(232, 201, 138, 0.8);
     }
 
@@ -574,6 +624,10 @@
 
     #classic-reader.horizontal .chapter-panel::-webkit-scrollbar {
       display: none;
+    }
+
+    #classic-reader.horizontal .chapter-divider + .paged-chapter {
+      break-before: column;
     }
 
     #classic-reader.horizontal.rtl {
@@ -900,9 +954,6 @@
         min-height: 40px;
       }
 
-      #keys-section {
-        max-height: none;
-      }
     }
 
     @media (max-width: 560px) {
@@ -1011,6 +1062,8 @@
     .source-card {
       background: rgba(255, 255, 255, 0.03);
       border: 1px solid var(--border);
+      color: inherit;
+      font: inherit;
       padding: 1rem;
       border-radius: 6px;
       transition: all 0.2s ease;
@@ -1018,6 +1071,8 @@
       display: flex;
       flex-direction: column;
       gap: 0.5rem;
+      text-align: left;
+      width: 100%;
     }
 
     .source-card:hover {
@@ -1382,7 +1437,7 @@
 
         <div class="setting-row">
           <label for="bg-color">Reader Background</label>
-          <input type="color" id="bg-color" value="#000000">
+          <input type="color" id="bg-color" value="#101010">
         </div>
 
         <div class="setting-row">
@@ -1429,34 +1484,6 @@
         </div>
       </section>
 
-      <section class="panel" id="keys-section">
-        <h3>API Keys (BYOK)</h3>
-        <p style="margin-top:0; font-size:0.8rem; color:var(--text-muted);">Stored only in your browser and sent only to the selected provider endpoint.</p>
-
-        <div class="setting-row">
-          <label for="provider-select">Provider</label>
-          <select id="provider-select">
-            <option value="gemini">Gemini</option>
-            <option value="openai">OpenAI</option>
-              <option value="openrouter">OpenRouter</option>
-          </select>
-        </div>
-
-        <div class="setting-row">
-            <label for="provider-key" id="provider-key-label">Gemini Key</label>
-            <input type="password" id="provider-key" placeholder="AIza...">
-        </div>
-
-        <div class="setting-row inline">
-          <label for="persist-keys">Persist to localStorage</label>
-          <input type="checkbox" id="persist-keys">
-        </div>
-
-        <div class="row-group">
-          <button id="save-keys">Save Keys</button>
-          <button id="remove-keys">Remove Keys</button>
-        </div>
-      </section>
     </aside>
 
     <main id="main">
@@ -1471,7 +1498,7 @@
           <option value="rot">ROT</option>
         </select>
 
-        <input type="file" id="upload-btn" accept=".pdf,.epub,.txt,.md,.markdown,.mobi,.azw,.azw3,.rtf,.html,.htm,.xml,.json,.log,.csv" style="display:none">
+        <input type="file" id="upload-btn" accept=".pdf,.epub,.txt,.md,.markdown,.rtf,.html,.htm,.xml,.json,.log,.csv" style="display:none">
         <button id="toc-toggle" title="Toggle contents">Contents</button>
         <div class="toolbar-actions">
         <div class="upload-menu">
@@ -1495,25 +1522,17 @@
         </button>
         </div>
 
-        <select id="ai-btn" class="ai-btn hidden" title="Slopify">
-          <option value="">Slopify</option>
-          <option value="simplify">Simplify</option>
-          <option value="summarize">Summarize</option>
-          <option value="casualize">Casualize</option>
-          <option value="rotify">Rotify</option>
-        </select>
-
         <div class="spacer"></div>
 
         <button id="hide-toolbar-btn" title="Toggle top bar visibility">Hide Bar</button>
         <button id="fullscreen-btn" title="Toggle fullscreen">Fullscreen</button>
-        <span id="load-indicator" class="hidden">Loading...</span>
+        <span id="load-indicator" class="hidden" role="status" aria-live="polite">Loading...</span>
       </header>
 
       <section id="reader-area">
-        <div id="drop-zone" role="button" tabindex="0" aria-label="Tap to choose a file">
+        <div id="drop-zone">
           <h2 style="font-family:var(--font-main); margin-bottom:0.25rem;">Drop a book file</h2>
-          <p style="margin:0.2rem 0; color:var(--text-muted);">PDF, EPUB, TXT, MD, MOBI, AZW, RTF, HTML, XML, CSV, JSON and more.</p>
+          <p style="margin:0.2rem 0; color:var(--text-muted);">PDF, EPUB, TXT, Markdown, RTF, HTML, XML, CSV, JSON and more.</p>
           <div class="drop-actions" aria-label="Add content">
             <button id="drop-upload-trigger">Upload</button>
             <button id="search-trigger">Search</button>
@@ -1521,6 +1540,7 @@
           </div>
         </div>
 
+        <div id="reader-notice" class="hidden" role="status" aria-live="polite"></div>
         <article id="classic-reader"></article>
         <div id="rsvp-reader"><span id="rsvp-word"></span></div>
       </section>
@@ -1536,7 +1556,7 @@
         <button id="rsvp-skip-back">-10</button>
         <button id="rsvp-play">Play</button>
         <button id="rsvp-skip-fwd">+10</button>
-        <input type="range" id="rsvp-wpm" min="100" max="800" step="25" value="300">
+        <input type="range" id="rsvp-wpm" min="100" max="800" step="25" value="300" aria-label="Reading speed in words per minute">
         <span id="rsvp-wpm-label">300 WPM</span>
       </section>
 
@@ -1547,7 +1567,7 @@
         <button class="rot-pill" data-transform="abbrev">Abbrevs</button>
         <button class="rot-pill" data-transform="enders">Sign-offs</button>
         <button class="rot-pill" data-transform="glitch">Glitch</button>
-        <input type="range" id="rot-intensity" min="0" max="100" value="50">
+        <input type="range" id="rot-intensity" min="0" max="100" value="50" aria-label="ROT intensity">
         <span id="rot-label">Terminal Brainrot</span>
         <button id="rot-apply">Apply ROT</button>
         <button id="rot-restore">Restore</button>
@@ -1559,10 +1579,10 @@
     </main>
   </div>
 
-  <div id="search-overlay">
+  <div id="search-overlay" role="dialog" aria-modal="true" aria-labelledby="search-title">
     <div id="search-container">
       <div class="search-header">
-        <h2>Universal Search Hub</h2>
+        <h2 id="search-title">Universal Search Hub</h2>
         <div class="search-input-wrapper">
           <input type="text" id="universal-search-input" placeholder="Enter book title, author, or ISBN...">
           <button id="clear-search-btn">Clear</button>
@@ -1592,10 +1612,10 @@
     </div>
   </div>
 
-  <div id="paste-overlay">
+  <div id="paste-overlay" role="dialog" aria-modal="true" aria-labelledby="paste-title">
     <div id="paste-container">
       <div class="paste-header">
-        <h2>Paste to Read</h2>
+        <h2 id="paste-title">Paste to Read</h2>
         <input type="text" id="paste-title-input" placeholder="Title (e.g. Article Name)">
       </div>
       <div class="paste-body">
@@ -1608,10 +1628,10 @@
     </div>
   </div>
 
-  <div id="library-overlay">
+  <div id="library-overlay" role="dialog" aria-modal="true" aria-labelledby="library-title">
     <div id="library-container">
       <div class="library-header">
-        <h2>History</h2>
+        <h2 id="library-title">History</h2>
         <button id="close-library-btn">Close</button>
       </div>
       <div id="library-list" class="library-list">
@@ -1626,6 +1646,6 @@
 
   <button id="restore-toolbar-btn" title="Show top bar">Show Top Bar</button>
 
-  <script type="module" src="src/main.js?v=15"></script>
+  <script type="module" src="src/main.js"></script>
 </body>
 </html>

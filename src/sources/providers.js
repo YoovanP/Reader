@@ -9,7 +9,8 @@ export const SOURCE_PROVIDERS = [
     categories: ["Books", "Comics", "Mirror"],
     description: "Greenland mirror for Anna's Archive.",
     color: "#6e8dc8",
-    directUrl: "https://annas-archive.gl/md5/{id}"
+    directUrl: "https://annas-archive.gl/md5/{id}",
+    directIdentifiers: ["md5"]
   },
   {
     id: "annas-archive-pk",
@@ -18,7 +19,8 @@ export const SOURCE_PROVIDERS = [
     categories: ["Books", "Comics", "Mirror"],
     description: "Pakistan mirror for Anna's Archive.",
     color: "#6e8dc8",
-    directUrl: "https://annas-archive.pk/md5/{id}"
+    directUrl: "https://annas-archive.pk/md5/{id}",
+    directIdentifiers: ["md5"]
   },
   {
     id: "annas-archive-gd",
@@ -27,7 +29,8 @@ export const SOURCE_PROVIDERS = [
     categories: ["Books", "Comics", "Mirror"],
     description: "Grenada mirror for Anna's Archive.",
     color: "#6e8dc8",
-    directUrl: "https://annas-archive.gd/md5/{id}"
+    directUrl: "https://annas-archive.gd/md5/{id}",
+    directIdentifiers: ["md5"]
   },
   {
     id: "z-lib-gd",
@@ -84,7 +87,8 @@ export const SOURCE_PROVIDERS = [
     categories: ["Books", "Comics", "Manga", "Tools"],
     description: "Scientific papers, novels, and comics.",
     color: "#6ec86e",
-    directUrl: "https://libgen.is/book/index.php?md5={id}"
+    directUrl: "https://libgen.is/book/index.php?md5={id}",
+    directIdentifiers: ["md5"]
   },
   {
     id: "mobilism",
@@ -109,7 +113,8 @@ export const SOURCE_PROVIDERS = [
     categories: ["Public Domain", "Historical", "Nonfiction"],
     description: "Free public domain ebooks.",
     color: "#6ec8c8",
-    directUrl: "https://www.gutenberg.org/ebooks/{id}"
+    directUrl: "https://www.gutenberg.org/ebooks/{id}",
+    directIdentifiers: ["gutenberg"]
   },
   {
     id: "standard-ebooks",

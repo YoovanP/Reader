@@ -1,11 +1,4 @@
-function escapeHTML(value) {
-  return value
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;');
-}
+import { escapeHTML, plainTextToHTML, sanitizeHTML } from '../utils/html.js';
 
 function cleanBinaryLikeText(raw) {
   return raw
@@ -78,12 +71,7 @@ function splitTextChapters(text, titlePrefix = 'Section') {
   }
 
   return chunks.map((chunk, idx) => {
-    const paragraphs = chunk
-      .split(/\n{2,}/)
-      .map((p) => p.trim())
-      .filter(Boolean)
-      .map((p) => `<p>${escapeHTML(p).replace(/\n/g, '<br>')}</p>`)
-      .join('');
+    const paragraphs = plainTextToHTML(chunk);
 
     return {
       title: `${titlePrefix} ${idx + 1}`,
@@ -91,22 +79,6 @@ function splitTextChapters(text, titlePrefix = 'Section') {
       originalContent: paragraphs || `<p>${escapeHTML(chunk)}</p>`,
     };
   });
-}
-
-function sanitizeHtml(html) {
-  const template = document.createElement('template');
-  template.innerHTML = html;
-
-  template.content.querySelectorAll('script, style, iframe, object, embed').forEach((el) => el.remove());
-  template.content.querySelectorAll('*').forEach((el) => {
-    [...el.attributes].forEach((attr) => {
-      if (attr.name.toLowerCase().startsWith('on')) {
-        el.removeAttribute(attr.name);
-      }
-    });
-  });
-
-  return template.innerHTML;
 }
 
 function rtfToText(text) {
@@ -142,7 +114,7 @@ export async function parseTextFormats(arrayBuffer, fileName) {
   }
 
   if (['html', 'htm', 'xml', 'xhtml'].includes(ext)) {
-    const safe = sanitizeHtml(raw);
+    const safe = sanitizeHTML(raw);
     const chapters = splitTextChapters(safe.replace(/<[^>]+>/g, ' '), 'Document').map((chapter) => ({
       ...chapter,
       content: safe,
@@ -154,15 +126,6 @@ export async function parseTextFormats(arrayBuffer, fileName) {
   if (ext === 'rtf') {
     const text = rtfToText(raw);
     return { chapters: splitTextChapters(text, 'RTF Chapter'), toc: [] };
-  }
-
-  if (['mobi', 'azw', 'azw3', 'fb2'].includes(ext)) {
-    const text = cleaned;
-    return {
-      chapters: splitTextChapters(text || 'Unable to decode this file cleanly. Try exporting as EPUB or TXT for better quality.', 'MOBI Segment'),
-      toc: [],
-      warning: 'Experimental parser used for this format.',
-    };
   }
 
   return { chapters: splitTextChapters(cleaned || raw || 'Unsupported file content.', 'Chapter'), toc: [] };

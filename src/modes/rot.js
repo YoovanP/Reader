@@ -23,16 +23,20 @@ const ROT_TRANSFORMS = {
       .replace(/\bterrible\b/gi, "L + ratio")
   },
   emoji: {
-    fn: (text, intensity) => {
-      const pool = ["💀", "😭", "🙏", "🔥", "❗", "✨", "🗿", "😤", "🫡", "🤡", "💅"];
+    fn: (text, intensity, random) => {
+      const pool = [
+        '\u{1F480}', '\u{1F62D}', '\u{1F64F}', '\u{1F525}', '\u2757',
+        '\u2728', '\u{1F5FF}', '\u{1F624}', '\u{1FAE1}', '\u{1F921}',
+        '\u{1F485}',
+      ];
       return text.replace(/([.!?,;])/g, (match) => {
-        return Math.random() < 0.3 * (intensity / 100) ? `${match} ${pool[Math.floor(Math.random() * pool.length)]}` : match;
+        return random() < 0.3 * (intensity / 100) ? `${match} ${pool[Math.floor(random() * pool.length)]}` : match;
       });
     }
   },
   caps: {
-    fn: (text, intensity) => text.replace(/\b\w+\b/g, (word) =>
-      (Math.random() < 0.15 * (intensity / 100) && word.length > 4) ? word.toUpperCase() : word
+    fn: (text, intensity, random) => text.replace(/[\p{L}\p{M}]+/gu, (word) =>
+      (random() < 0.15 * (intensity / 100) && word.length > 4) ? word.toUpperCase() : word
     )
   },
   abbrev: {
@@ -49,20 +53,20 @@ const ROT_TRANSFORMS = {
       .replace(/\bunderstood\b/gi, "understood the assignment")
   },
   enders: {
-    fn: (text, intensity) => {
+    fn: (text, intensity, random) => {
       const pool = [
-        " no cap.", " fr fr.", " (this is real).", " ratio.", " W behavior.",
-        " based.", " slay.", " main character behavior.", " on god.", " NOT THE DRAMA.",
+        ' no cap.', ' fr fr.', ' (this is real).', ' ratio.', ' W behavior.',
+        ' based.', ' slay.', ' main character behavior.', ' on god.', ' NOT THE DRAMA.',
       ];
-      return text.replace(/\. /g, (match) => Math.random() < 0.4 * (intensity / 100) ? pool[Math.floor(Math.random() * pool.length)] + " " : match);
-    }
+      return text.replace(/\. /g, (match) => random() < 0.4 * (intensity / 100) ? pool[Math.floor(random() * pool.length)] + ' ' : match);
+    },
   },
   glitch: {
-    fn: (text, intensity) => {
-      const map = { 'e':'ẽ','a':'ä','o':'ö' };
-      return text.replace(/[eao]/g, (c) => (Math.random() < 0.05 * (intensity / 100) && map[c]) ? map[c] : c);
-    }
-  }
+    fn: (text, intensity, random) => {
+      const map = { e: '\u1EBD', a: '\u00E4', o: '\u00F6' };
+      return text.replace(/[eao]/g, (character) => (random() < 0.05 * (intensity / 100) && map[character]) ? map[character] : character);
+    },
+  },
 };
 
 let controlsBound = false;
@@ -74,6 +78,22 @@ function intensityLabel(value) {
   return 'ACTUALLY COOKED';
 }
 
+function createSeededRandom(seedSource) {
+  let seed = 2166136261;
+  for (const character of seedSource) {
+    seed ^= character.codePointAt(0);
+    seed = Math.imul(seed, 16777619);
+  }
+
+  return () => {
+    seed += 0x6D2B79F5;
+    let value = seed;
+    value = Math.imul(value ^ (value >>> 15), value | 1);
+    value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
+    return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
 export function initROTMode(onApply, onRestore) {
   const intensitySlider = document.getElementById('rot-intensity');
   intensitySlider.value = String(AppState.rot.intensity);
@@ -82,7 +102,9 @@ export function initROTMode(onApply, onRestore) {
   const pills = document.querySelectorAll('.rot-pill');
   pills.forEach((btn) => {
     const key = btn.dataset.transform;
-    btn.classList.toggle('active', !!AppState.rot.transforms[key]);
+    const active = !!AppState.rot.transforms[key];
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', String(active));
   });
 
   if (controlsBound) {
@@ -93,7 +115,9 @@ export function initROTMode(onApply, onRestore) {
     const key = btn.dataset.transform;
     btn.addEventListener('click', () => {
       AppState.rot.transforms[key] = !AppState.rot.transforms[key];
-      btn.classList.toggle('active', !!AppState.rot.transforms[key]);
+      const active = !!AppState.rot.transforms[key];
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', String(active));
     });
   });
 
@@ -112,11 +136,42 @@ export function initROTMode(onApply, onRestore) {
 }
 
 export function applyROTTransforms(text, intensity, transforms) {
-  let result = text;
-  for (const [key, t] of Object.entries(ROT_TRANSFORMS)) {
-    if (transforms[key]) {
-      result = t.fn(result, intensity);
-    }
+  if (!text || typeof text !== 'string') {
+    return text || '';
   }
-  return result;
+
+  const container = document.createElement('div');
+  container.innerHTML = text;
+  const enabledTransforms = Object.keys(ROT_TRANSFORMS).filter((key) => transforms?.[key]);
+  const random = createSeededRandom(`${text}\u0000${intensity}\u0000${enabledTransforms.join(',')}`);
+  const excluded = 'code, kbd, pre, samp, script, style, textarea';
+  const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      const parent = node.parentElement;
+      if (!parent || parent.closest(excluded) || !node.nodeValue?.trim()) {
+        return NodeFilter.FILTER_REJECT;
+      }
+      return NodeFilter.FILTER_ACCEPT;
+    },
+  });
+
+  const textNodes = [];
+  let current = walker.nextNode();
+  while (current) {
+    textNodes.push(current);
+    current = walker.nextNode();
+  }
+
+  for (const node of textNodes) {
+    let result = node.nodeValue || '';
+    for (const key of enabledTransforms) {
+      const transform = ROT_TRANSFORMS[key];
+      if (transform) {
+        result = transform.fn(result, intensity, random);
+      }
+    }
+    node.nodeValue = result;
+  }
+
+  return container.innerHTML;
 }

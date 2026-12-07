@@ -5,6 +5,17 @@ function getFocusLength(wordLength) {
   return Math.max(4, Math.floor(wordLength * 0.4));
 }
 
+const graphemeSegmenter = typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
+  ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+  : null;
+
+function splitGraphemes(value) {
+  if (!graphemeSegmenter) {
+    return Array.from(value);
+  }
+  return [...graphemeSegmenter.segment(value)].map((part) => part.segment);
+}
+
 export function applyBionicFormatting(html) {
   if (!html || typeof html !== 'string') {
     return html || '';
@@ -40,7 +51,7 @@ export function applyBionicFormatting(html) {
     current = walker.nextNode();
   }
 
-  const wordRegex = /[A-Za-z][A-Za-z'’-]*/g;
+  const wordRegex = /\p{L}[\p{L}\p{M}'’\u2010-\u2015-]*/gu;
 
   textNodes.forEach((textNode) => {
     const source = textNode.nodeValue || '';
@@ -56,13 +67,14 @@ export function applyBionicFormatting(html) {
         fragment.appendChild(document.createTextNode(source.slice(cursor, start)));
       }
 
-      const focusLen = Math.min(getFocusLength(word.length), word.length);
+      const graphemes = splitGraphemes(word);
+      const focusLen = Math.min(getFocusLength(graphemes.length), graphemes.length);
       const focus = document.createElement('strong');
       focus.className = 'bionic-focus';
-      focus.textContent = word.slice(0, focusLen);
+      focus.textContent = graphemes.slice(0, focusLen).join('');
       fragment.appendChild(focus);
 
-      const tail = word.slice(focusLen);
+      const tail = graphemes.slice(focusLen).join('');
       if (tail) {
         fragment.appendChild(document.createTextNode(tail));
       }

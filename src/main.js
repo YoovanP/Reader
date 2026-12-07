@@ -9,6 +9,23 @@ import {
   setChapterScroll,
   clearResources,
 } from './utils/storage.js';
+import {
+  clearLibraryItems,
+  deleteLibraryItem,
+  getLibraryItem,
+  getLibraryItems,
+  makeFileId,
+  makePasteId,
+  putLibraryItem,
+  updateLibraryProgress as patchLibraryProgress,
+} from './utils/library.js';
+import { escapeHTML, plainTextToHTML } from './utils/html.js';
+import {
+  hideAllOverlays,
+  hideOverlay,
+  initOverlayAccessibility,
+  showOverlay,
+} from './ui/overlay.js';
 import { parsePDF } from './parser/pdf.js';
 import { parseEPUB } from './parser/epub.js';
 import { parseTextFormats } from './parser/text.js';
@@ -23,8 +40,7 @@ import {
 } from './modes/rsvp.js';
 import { applyROTTransforms, initROTMode } from './modes/rot.js';
 import { applyBionicFormatting } from './modes/bionic.js';
-import { initSettings } from './ui/settings.js?v=8';
-import { handleSlopify } from './ai/slopify.js';
+import { initSettings } from './ui/settings.js';
 import { SourceManager } from './sources/manager.js';
 
 let wakeLock = null;
@@ -33,148 +49,10 @@ let pagedTouchStartX = 0;
 let pagedTouchStartY = 0;
 let pagedSnapTimer = null;
 let libraryProgressTimer = null;
+let readerProgressTimer = null;
 let suppressLibrarySave = false;
-
-// ── File Handle Store (IndexedDB) ────────────────────────────────────────────
-const FH_DB_NAME = 'readrot-fh';
-const FH_DB_STORE = 'handles';
-const LIBRARY_DB_NAME = 'readrot-library';
-const LIBRARY_DB_STORE = 'items';
-
-function openFHDB() {
-  return new Promise((resolve, reject) => {
-    const req = indexedDB.open(FH_DB_NAME, 1);
-    req.onupgradeneeded = (e) => e.target.result.createObjectStore(FH_DB_STORE);
-    req.onsuccess = (e) => resolve(e.target.result);
-    req.onerror = (e) => reject(e.target.error);
-  });
-}
-
-async function saveFileHandle(fileId, handle) {
-  try {
-    const db = await openFHDB();
-    const tx = db.transaction(FH_DB_STORE, 'readwrite');
-    tx.objectStore(FH_DB_STORE).put(handle, fileId);
-    await new Promise((res, rej) => { tx.oncomplete = res; tx.onerror = rej; });
-    db.close();
-  } catch (e) {
-    console.warn('Could not store file handle:', e);
-  }
-}
-
-async function getFileHandle(fileId) {
-  try {
-    const db = await openFHDB();
-    const tx = db.transaction(FH_DB_STORE, 'readonly');
-    const handle = await new Promise((res, rej) => {
-      const req = tx.objectStore(FH_DB_STORE).get(fileId);
-      req.onsuccess = () => res(req.result);
-      req.onerror = () => rej(req.error);
-    });
-    db.close();
-    return handle || null;
-  } catch (e) {
-    return null;
-  }
-}
-
-function openLibraryDB() {
-  return new Promise((resolve, reject) => {
-    const req = indexedDB.open(LIBRARY_DB_NAME, 1);
-    req.onupgradeneeded = (e) => {
-      const db = e.target.result;
-      if (!db.objectStoreNames.contains(LIBRARY_DB_STORE)) {
-        db.createObjectStore(LIBRARY_DB_STORE, { keyPath: 'id' });
-      }
-    };
-    req.onsuccess = (e) => resolve(e.target.result);
-    req.onerror = (e) => reject(e.target.error);
-  });
-}
-
-async function getLibraryItem(id) {
-  if (!id) return null;
-  const db = await openLibraryDB();
-  try {
-    const tx = db.transaction(LIBRARY_DB_STORE, 'readonly');
-    return await new Promise((resolve, reject) => {
-      const req = tx.objectStore(LIBRARY_DB_STORE).get(id);
-      req.onsuccess = () => resolve(req.result || null);
-      req.onerror = () => reject(req.error);
-    });
-  } finally {
-    db.close();
-  }
-}
-
-async function getLibraryItems() {
-  const db = await openLibraryDB();
-  try {
-    const tx = db.transaction(LIBRARY_DB_STORE, 'readonly');
-    const items = await new Promise((resolve, reject) => {
-      const req = tx.objectStore(LIBRARY_DB_STORE).getAll();
-      req.onsuccess = () => resolve(req.result || []);
-      req.onerror = () => reject(req.error);
-    });
-    return items.sort((a, b) => (b.lastReadAt || 0) - (a.lastReadAt || 0));
-  } finally {
-    db.close();
-  }
-}
-
-async function putLibraryItem(item) {
-  const db = await openLibraryDB();
-  try {
-    const tx = db.transaction(LIBRARY_DB_STORE, 'readwrite');
-    tx.objectStore(LIBRARY_DB_STORE).put(item);
-    await new Promise((resolve, reject) => {
-      tx.oncomplete = resolve;
-      tx.onerror = () => reject(tx.error);
-      tx.onabort = () => reject(tx.error);
-    });
-  } finally {
-    db.close();
-  }
-}
-
-async function deleteLibraryItem(id) {
-  const db = await openLibraryDB();
-  try {
-    const tx = db.transaction(LIBRARY_DB_STORE, 'readwrite');
-    tx.objectStore(LIBRARY_DB_STORE).delete(id);
-    await new Promise((resolve, reject) => {
-      tx.oncomplete = resolve;
-      tx.onerror = () => reject(tx.error);
-      tx.onabort = () => reject(tx.error);
-    });
-  } finally {
-    db.close();
-  }
-}
-
-async function clearLibraryItems() {
-  const db = await openLibraryDB();
-  try {
-    const tx = db.transaction(LIBRARY_DB_STORE, 'readwrite');
-    tx.objectStore(LIBRARY_DB_STORE).clear();
-    await new Promise((resolve, reject) => {
-      tx.oncomplete = resolve;
-      tx.onerror = () => reject(tx.error);
-      tx.onabort = () => reject(tx.error);
-    });
-  } finally {
-    db.close();
-  }
-}
-
-/** Build a stable ID for a file based on its name + size + lastModified. */
-function makeFileId(file) {
-  return `file::${file.name}::${file.size}::${file.lastModified}`;
-}
-
-function makePasteId() {
-  return `paste::${Date.now()}::${Math.random().toString(36).slice(2)}`;
-}
+let activeLoadId = 0;
+const MAX_LOCAL_FILE_BYTES = 250 * 1024 * 1024;
 
 function setLoadIndicator(text = '', visible = false) {
   const el = document.getElementById('load-indicator');
@@ -183,6 +61,15 @@ function setLoadIndicator(text = '', visible = false) {
   }
   el.textContent = text;
   el.classList.toggle('hidden', !visible);
+}
+
+function setReaderNotice(text = '') {
+  const el = document.getElementById('reader-notice');
+  if (!el) {
+    return;
+  }
+  el.textContent = text;
+  el.classList.toggle('hidden', !text);
 }
 
 function getFileExtension(file) {
@@ -208,15 +95,9 @@ function isCompactLayout() {
 
 document.addEventListener('DOMContentLoaded', () => {
   initStorage();
-  AppState.ai.provider = localStorage.getItem('readrot-ai-provider') || AppState.ai.provider;
+  initOverlayAccessibility();
 
   initSettings({
-    onVisualChange: () => {
-      renderClassicReader();
-      if (AppState.mode === 'rsvp') {
-        initRSVPMode(getActiveRSVPText());
-      }
-    },
     onTraversalChange: () => {
       renderClassicReader();
       if (AppState.mode === 'rsvp') {
@@ -412,15 +293,6 @@ function bindToolbar() {
     saveSettings();
   });
 
-  document.getElementById('ai-btn').addEventListener('change', async (e) => {
-    const mode = e.target.value;
-    if (!mode) {
-      return;
-    }
-    await handleSlopify(mode);
-    e.target.value = '';
-  });
-
   initROTMode(
     () => {
       if (AppState.mode !== 'rot') {
@@ -447,7 +319,7 @@ function syncHistoryAvailability() {
   const enabled = AppState.settings.historyEnabled !== false;
   document.getElementById('library-trigger')?.classList.toggle('hidden', !enabled);
   if (!enabled) {
-    document.getElementById('library-overlay')?.classList.remove('visible');
+    hideOverlay('library-overlay');
   }
 }
 
@@ -478,135 +350,6 @@ function syncTOCVisibility() {
   sidebar?.classList.add('visible');
 }
 
-/* Removed history feature.
-function renderHistory() {
-  const list = document.getElementById('history-list');
-  const count = document.getElementById('history-count');
-  const items = AppState.history || [];
-
-  count.textContent = `${items.length} items`;
-
-  if (items.length === 0) {
-    list.innerHTML = '<div class="empty-history">Your reading history is empty.</div>';
-    return;
-  }
-
-  list.innerHTML = items.map((item, idx) => {
-    const date = new Date(item.lastRead).toLocaleDateString(undefined, {
-      month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'
-    });
-    const badgeClass = item.type === 'paste' ? 'badge-paste' : 'badge-file';
-    const actionLabel = item.type === 'paste' ? 'Resume →' : 'Open file →';
-
-    return `
-      <div class="history-item" data-index="${idx}">
-        <div class="history-item-info">
-          <div class="history-item-title">${item.title}</div>
-          <div class="history-item-meta">
-            <span class="history-badge ${badgeClass}">${item.type}</span>
-            <span>${date}</span>
-            <span>Ch. ${item.chapter + 1}</span>
-          </div>
-        </div>
-        <div style="font-size:0.8rem; color:var(--accent);">${actionLabel}</div>
-      </div>
-    `;
-  }).join('');
-
-  // Add click listeners to items
-  list.querySelectorAll('.history-item').forEach(el => {
-    el.addEventListener('click', () => {
-      const idx = parseInt(el.dataset.index);
-      const item = AppState.history[idx];
-      resumeFromHistory(item);
-      document.getElementById('history-overlay').classList.remove('visible');
-    });
-  });
-}
-
-async function resumeFromHistory(item) {
-  if (item.type === 'paste' && item.content) {
-    await handlePastedText(item.content, item.title, true);
-    AppState.currentChapter = item.chapter || 0;
-    renderClassicReader();
-    if (item.scrollTop) {
-      requestAnimationFrame(() => {
-        document.getElementById('reader-area').scrollTop = item.scrollTop;
-      });
-    }
-    return;
-  }
-
-  // ── File resume ─────────────────────────────────────────────────────────────
-  // Set resume target so handleFile restores chapter + scroll after parsing.
-  AppState.resumeTarget = {
-    fileId: item.fileId,
-    title: item.title,
-    chapter: item.chapter,
-    scrollTop: item.scrollTop,
-  };
-
-  // 1. Try the stored FileSystemFileHandle (Chromium only).
-  if (item.fileId) {
-    const handle = await getFileHandle(item.fileId);
-    if (handle) {
-      let perm = 'prompt';
-      try {
-        perm = await handle.queryPermission({ mode: 'read' });
-        if (perm !== 'granted') {
-          perm = await handle.requestPermission({ mode: 'read' });
-        }
-      } catch (_) {
-        perm = 'denied';
-      }
-      if (perm === 'granted') {
-        try {
-          const file = await handle.getFile();
-          await handleFile(file);
-          return;
-        } catch (e) {
-          console.warn('Stored handle stale, falling back to picker:', e);
-        }
-      }
-    }
-  }
-
-  // 2. Fallback: open file picker (File System Access API).
-  if (window.showOpenFilePicker) {
-    setLoadIndicator(`Locate "${item.title}" to resume…`, true);
-    try {
-      const [handle] = await window.showOpenFilePicker({
-        id: 'readrot-resume',
-        startIn: 'documents',
-        types: [{
-          description: 'Book files',
-          accept: {
-            'application/epub+zip': ['.epub'],
-            'application/pdf': ['.pdf'],
-            'text/plain': ['.txt', '.md', '.markdown'],
-            'text/html': ['.html', '.htm'],
-          },
-        }],
-      });
-      // Persist for future opens.
-      if (item.fileId) await saveFileHandle(item.fileId, handle);
-      const file = await handle.getFile();
-      await handleFile(file);
-    } catch (e) {
-      // User cancelled or picker unavailable.
-      setLoadIndicator('', false);
-      AppState.resumeTarget = null;
-    }
-    return;
-  }
-
-  // 3. Last resort: tell user to re-upload.
-  setLoadIndicator(`Re-upload "${item.title}" via Upload to resume.`, true);
-  setTimeout(() => setLoadIndicator('', false), 5000);
-  AppState.resumeTarget = null;
-}
-
-*/
 function bindPasteHub() {
   const pasteTrigger = document.getElementById('paste-trigger');
   const pasteOverlay = document.getElementById('paste-overlay');
@@ -616,17 +359,16 @@ function bindPasteHub() {
   const pasteTitleInput = document.getElementById('paste-title-input');
 
   pasteTrigger.addEventListener('click', () => {
-    pasteOverlay.classList.add('visible');
-    pasteInput.focus();
+    showOverlay(pasteOverlay, pasteInput);
   });
 
   closePasteBtn.addEventListener('click', () => {
-    pasteOverlay.classList.remove('visible');
+    hideOverlay(pasteOverlay);
   });
 
   pasteOverlay.addEventListener('click', (e) => {
     if (e.target === pasteOverlay) {
-      pasteOverlay.classList.remove('visible');
+      hideOverlay(pasteOverlay);
     }
   });
 
@@ -636,7 +378,7 @@ function bindPasteHub() {
 
     const title = pasteTitleInput.value.trim() || 'Pasted Text';
     handlePastedText(text, title);
-    pasteOverlay.classList.remove('visible');
+    hideOverlay(pasteOverlay);
     
     // Clear the inputs for next use
     pasteInput.value = '';
@@ -645,32 +387,25 @@ function bindPasteHub() {
 }
 
 async function handlePastedText(text, title, isResume = false, options = {}) {
+  activeLoadId += 1;
   clearResources();
   document.getElementById('drop-zone').classList.add('hidden');
-  setLoadIndicator(`Readying your text...`, true);
+  setLoadIndicator('Readying your text...', true);
 
   const libraryId = options.libraryItem?.id || makePasteId();
   AppState.book = { name: title, libraryId, kind: 'paste' };
   
-  // Create a virtual chapter
-  const safeText = text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .split('\n')
-    .filter(line => line.trim().length > 0)
-    .map(line => `<p>${line}</p>`)
-    .join('');
+  const safeText = plainTextToHTML(text);
 
   const chapter = {
     title: title,
     content: safeText,
-    originalContent: text, // Store raw text for re-parsing if needed
-    href: 'paste://virtual-chapter-1'
+    originalContent: safeText,
+    href: 'paste://virtual-chapter-1',
   };
 
   AppState.chapters = [chapter];
-  AppState.currentChapter = Number.isInteger(options.libraryItem?.chapter) ? options.libraryItem.chapter : 0;
+  AppState.currentChapter = 0;
   AppState.rsvp.index = Number.isInteger(options.libraryItem?.rsvpIndex) ? options.libraryItem.rsvpIndex : 0;
   tocCollapsed = isCompactLayout();
   
@@ -724,20 +459,21 @@ function bindSearchHub() {
   const directLoadBtn = document.getElementById('direct-load-btn');
 
   const openHub = () => {
-    overlay.classList.add('visible');
     renderSources();
+    showOverlay(overlay, searchInput);
   };
 
   const closeHub = () => {
-    overlay.classList.remove('visible');
+    hideOverlay(overlay);
   };
 
   const renderSources = () => {
     const query = searchInput.value.trim();
     grid.innerHTML = '';
     
-    SourceManager.Providers.forEach(provider => {
-      const card = document.createElement('div');
+    SourceManager.Providers.forEach((provider) => {
+      const card = document.createElement('button');
+      card.type = 'button';
       card.className = 'source-card';
       card.innerHTML = `
         <h4>${provider.name}</h4>
@@ -749,7 +485,7 @@ function bindSearchHub() {
       
       card.addEventListener('click', () => {
         const url = SourceManager.getSearchUrl(provider.id, query || 'books');
-        window.open(url, '_blank');
+        window.open(url, '_blank', 'noopener,noreferrer');
       });
       
       grid.appendChild(card);
@@ -768,21 +504,40 @@ function bindSearchHub() {
     renderSources();
   });
 
-  directLoadBtn?.addEventListener('click', async () => {
+  let directLoadInFlight = false;
+  const loadDirectBook = async () => {
     const url = directUrlInput.value.trim();
-    if (!url) return;
+    if (!url || directLoadInFlight) return;
 
+    directLoadInFlight = true;
+    directLoadBtn.disabled = true;
+    let fileLoadStarted = false;
     setLoadIndicator('Attempting to fetch book...', true);
     try {
-      const buffer = await SourceManager.fetchFromUrl(url);
-      const fileName = url.split('/').pop() || 'downloaded-book';
-      const file = new File([buffer], fileName, { type: 'application/octet-stream' });
-      await handleFile(file);
-      closeHub();
+      const remoteFile = await SourceManager.fetchBookFromUrl(url);
+      const file = new File([remoteFile.arrayBuffer], remoteFile.fileName, {
+        type: remoteFile.contentType || 'application/octet-stream',
+      });
+      fileLoadStarted = true;
+      if (await handleFile(file)) {
+        closeHub();
+      }
     } catch (error) {
       alert(error.message);
     } finally {
-      setLoadIndicator('', false);
+      directLoadInFlight = false;
+      directLoadBtn.disabled = false;
+      if (!fileLoadStarted) {
+        setLoadIndicator('', false);
+      }
+    }
+  };
+
+  directLoadBtn?.addEventListener('click', loadDirectBook);
+  directUrlInput?.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      loadDirectBook();
     }
   });
 }
@@ -790,8 +545,13 @@ function bindSearchHub() {
 function bindFileInput() {
   const uploadBtn = document.getElementById('upload-btn');
   uploadBtn.addEventListener('change', async (e) => {
-    if (e.target.files.length) {
-      await handleFile(e.target.files[0]);
+    try {
+      if (e.target.files.length) {
+        await handleFile(e.target.files[0]);
+      }
+    } finally {
+      // Allow choosing the same file again after a failed or cancelled parse.
+      e.target.value = '';
     }
   });
 }
@@ -811,13 +571,6 @@ function bindDropZone() {
       return;
     }
     openFilePicker();
-  });
-
-  dropZone.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' || e.key === ' ') {
-      e.preventDefault();
-      openFilePicker();
-    }
   });
 
   const hasFiles = (event) => {
@@ -891,10 +644,6 @@ function bindDropZone() {
   window.addEventListener('dragleave', onDragLeave);
   window.addEventListener('drop', onDrop);
 
-  dropZone.addEventListener('dragenter', onDragEnter);
-  dropZone.addEventListener('dragover', onDragOver);
-  dropZone.addEventListener('dragleave', onDragLeave);
-  dropZone.addEventListener('drop', onDrop);
 }
 
 function bindIntralinks() {
@@ -953,6 +702,9 @@ function scrollToId(id) {
 
 function bindScrollProgress() {
   const readerArea = document.getElementById('reader-area');
+  document.addEventListener('readrot:rsvp-progress', () => {
+    scheduleLibraryProgressUpdate(750);
+  });
   readerArea.addEventListener('scroll', () => {
     if (AppState.mode !== 'classic' && AppState.mode !== 'rot' && AppState.mode !== 'bionic') {
       return;
@@ -962,31 +714,94 @@ function bindScrollProgress() {
     const pct = Math.max(0, Math.min(100, (readerArea.scrollTop / max) * 100));
     AppState.progress.scrollPercent = pct;
     document.getElementById('progress-bar').style.width = `${pct}%`;
-    scheduleLibraryProgressUpdate();
 
-    if (AppState.settings.chapterMode === 'divided' && AppState.settings.traversalMode === 'scroll') {
-      setChapterScroll(AppState.currentChapter, readerArea.scrollTop);
-      saveReaderState();
-      saveProgress(AppState.book?.name, AppState.currentChapter, AppState.rsvp.index, readerArea.scrollTop);
-      updateHistoryProgress();
+    if (AppState.settings.traversalMode === 'scroll') {
+      syncContinuousChapterFromScroll(readerArea);
+      if (AppState.settings.chapterMode === 'divided') {
+        setChapterScroll(AppState.currentChapter, readerArea.scrollTop);
+      }
+      scheduleReaderProgressSave();
+    }
+  }, { passive: true });
+
+  window.addEventListener('pagehide', flushReaderProgress);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      flushReaderProgress();
     }
   });
 }
 
+function scheduleReaderProgressSave(delay = 300) {
+  clearTimeout(readerProgressTimer);
+  readerProgressTimer = setTimeout(flushReaderProgress, delay);
+}
+
+function flushReaderProgress() {
+  clearTimeout(readerProgressTimer);
+  readerProgressTimer = null;
+  if (!AppState.book || !AppState.chapters.length) {
+    return;
+  }
+
+  const readerArea = document.getElementById('reader-area');
+  const scrollTop = readerArea?.scrollTop || 0;
+  saveReaderState();
+  saveProgress(AppState.book.name, AppState.currentChapter, AppState.rsvp.index, scrollTop);
+  scheduleLibraryProgressUpdate(0);
+}
+
+function syncContinuousChapterFromScroll(readerArea) {
+  if (AppState.settings.chapterMode !== 'continuous' || AppState.settings.traversalMode !== 'scroll') {
+    return;
+  }
+
+  const sections = [...document.querySelectorAll('#classic-reader .chapter-section')];
+  if (!sections.length) {
+    return;
+  }
+
+  const marker = readerArea.scrollTop + readerArea.clientHeight * 0.25;
+  let activeIndex = 0;
+  for (const section of sections) {
+    if (section.offsetTop > marker) {
+      break;
+    }
+    activeIndex = Number(section.dataset.chapterIndex) || 0;
+  }
+
+  if (activeIndex !== AppState.currentChapter) {
+    AppState.currentChapter = activeIndex;
+    updateChapterIndicator();
+    updateTOCActive();
+  }
+}
+
 function bindKeyboardShortcuts() {
   document.addEventListener('keydown', (e) => {
-    const tag = e.target?.tagName;
-    if (tag === 'INPUT' || tag === 'TEXTAREA') {
+    if (e.key === 'Escape') {
+      tocCollapsed = true;
+      syncTOCVisibility();
+      document.getElementById('settings-drawer')?.classList.remove('visible');
+      hideAllOverlays();
       return;
     }
-    if (tag === 'SELECT' && !['ArrowLeft', 'ArrowRight', ' '].includes(e.key)) {
+
+    if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) {
+      return;
+    }
+
+    const target = e.target;
+    if (target?.closest?.('input, textarea, select, button, [contenteditable="true"]')) {
       return;
     }
 
     switch (e.key) {
       case ' ':
-        e.preventDefault();
-        togglePlayPause();
+        if (AppState.mode === 'rsvp') {
+          e.preventDefault();
+          togglePlayPause();
+        }
         break;
       case 'ArrowRight':
         e.preventDefault();
@@ -1005,12 +820,16 @@ function bindKeyboardShortcuts() {
         }
         break;
       case 'ArrowUp':
-        e.preventDefault();
-        increaseWPM(25);
+        if (AppState.mode === 'rsvp') {
+          e.preventDefault();
+          increaseWPM(25);
+        }
         break;
       case 'ArrowDown':
-        e.preventDefault();
-        decreaseWPM(25);
+        if (AppState.mode === 'rsvp') {
+          e.preventDefault();
+          decreaseWPM(25);
+        }
         break;
       case 'r': {
         const modeSelect = document.getElementById('mode-switcher');
@@ -1037,10 +856,6 @@ function bindKeyboardShortcuts() {
         saveSettings();
         break;
       }
-      case 'Escape':
-        document.getElementById('toc-sidebar')?.classList.remove('visible');
-        document.getElementById('settings-drawer')?.classList.remove('visible');
-        break;
       default:
         break;
     }
@@ -1074,13 +889,58 @@ function navigateChapter(delta) {
     return;
   }
 
+  goToChapter(nextIndex);
+}
+
+function goToChapter(index) {
+  const nextIndex = Math.max(0, Math.min(AppState.chapters.length - 1, Number(index) || 0));
+  const changed = nextIndex !== AppState.currentChapter;
+  flushReaderProgress();
   AppState.currentChapter = nextIndex;
+  if (changed) {
+    AppState.rsvp.index = 0;
+  }
   saveReaderState();
-  renderClassicReader();
+
+  if (AppState.settings.chapterMode === 'continuous' && AppState.mode !== 'rsvp') {
+    scrollChapterIntoView(nextIndex);
+    updateChapterIndicator();
+    updateTOCActive();
+  } else {
+    renderClassicReader();
+  }
+
   if (AppState.mode === 'rsvp') {
     initRSVPMode(getActiveRSVPText());
   }
   updateHistoryProgress();
+}
+
+function scrollChapterIntoView(index, behavior = 'smooth') {
+  const target = document.getElementById(`chapter-panel-${index}`);
+  if (!target) {
+    return;
+  }
+
+  if (AppState.settings.traversalMode === 'scroll') {
+    const readerArea = document.getElementById('reader-area');
+    const classic = document.getElementById('classic-reader');
+    readerArea?.scrollTo({
+      top: Math.max(0, target.offsetTop - (classic?.offsetTop || 0)),
+      behavior,
+    });
+    return;
+  }
+
+  const panel = getPagedPanel();
+  if (!panel) {
+    return;
+  }
+  const maxScroll = Math.max(0, panel.scrollWidth - panel.clientWidth);
+  const targetOffset = Math.max(0, Math.min(maxScroll, Math.abs(target.offsetLeft - panel.offsetLeft)));
+  const left = AppState.settings.traversalMode === 'rtl' ? -targetOffset : targetOffset;
+  panel.scrollTo({ left, behavior });
+  schedulePagedSnap(panel, behavior === 'auto' ? 0 : 45);
 }
 
 function getPagedPanel() {
@@ -1101,12 +961,18 @@ function pageHorizontal(direction) {
   const maxScroll = Math.max(0, panel.scrollWidth - panel.clientWidth);
   const visualForward = direction === 'right';
   const sign = visualForward === !isRTL ? 1 : -1;
-  const nextLeft = Math.max(0, Math.min(maxScroll, panel.scrollLeft + sign * pageWidth));
+  const currentOffset = Math.abs(panel.scrollLeft);
+  const nextOffset = Math.max(0, Math.min(maxScroll, currentOffset + sign * pageWidth));
+  const nextLeft = isRTL ? -nextOffset : nextOffset;
 
-  if (Math.abs(nextLeft - panel.scrollLeft) > 2) {
+  if (Math.abs(nextOffset - currentOffset) > 2) {
     panel.scrollTo({ left: nextLeft, behavior: 'smooth' });
     schedulePagedSnap(panel, 45);
     updateHistoryProgress();
+    return true;
+  }
+
+  if (AppState.settings.chapterMode === 'continuous') {
     return true;
   }
 
@@ -1120,8 +986,10 @@ function snapPagedPanel(panel = getPagedPanel()) {
   }
   const pageWidth = Math.max(1, panel.clientWidth);
   const maxScroll = Math.max(0, panel.scrollWidth - panel.clientWidth);
-  const snapLeft = Math.max(0, Math.min(maxScroll, Math.round(panel.scrollLeft / pageWidth) * pageWidth));
-  if (Math.abs(snapLeft - panel.scrollLeft) > 2) {
+  const currentOffset = Math.abs(panel.scrollLeft);
+  const snapOffset = Math.max(0, Math.min(maxScroll, Math.round(currentOffset / pageWidth) * pageWidth));
+  if (Math.abs(snapOffset - currentOffset) > 2) {
+    const snapLeft = AppState.settings.traversalMode === 'rtl' ? -snapOffset : snapOffset;
     panel.scrollTo({ left: snapLeft, behavior: 'smooth' });
   }
 }
@@ -1231,13 +1099,13 @@ function bindLibraryHub() {
   const closeBtn = document.getElementById('close-library-btn');
   const clearBtn = document.getElementById('clear-library-btn');
 
-  const close = () => overlay?.classList.remove('visible');
+  const close = () => hideOverlay(overlay);
   const open = async () => {
     if (AppState.settings.historyEnabled === false) {
       return;
     }
     await renderLibrary();
-    overlay?.classList.add('visible');
+    showOverlay(overlay, closeBtn);
   };
 
   trigger?.addEventListener('click', open);
@@ -1286,17 +1154,17 @@ async function renderLibrary() {
 
     const badge = item.kind === 'paste' ? 'Pasted Text' : (item.fileName || '').split('.').pop()?.toUpperCase() || 'File';
     const detail = item.kind === 'paste'
-      ? `${(item.textContent || '').length.toLocaleString()} chars`
+      ? `${(item.textLength || 0).toLocaleString()} chars`
       : formatBytes(item.size);
 
     row.innerHTML = `
       <div class="library-item-main">
         <div class="library-item-title"></div>
         <div class="library-item-meta">
-          <span class="library-badge">${badge}</span>
-          <span>${detail}</span>
-          <span>${getLibraryProgressLabel(item)}</span>
-          <span>${formatLibraryDate(item.lastReadAt)}</span>
+          <span class="library-badge">${escapeHTML(badge)}</span>
+          <span>${escapeHTML(detail)}</span>
+          <span>${escapeHTML(getLibraryProgressLabel(item))}</span>
+          <span>${escapeHTML(formatLibraryDate(item.lastReadAt))}</span>
         </div>
       </div>
       <div class="library-item-actions">
@@ -1315,7 +1183,11 @@ async function renderLibrary() {
         alert('Could not delete this History item.');
       }
     });
-    row.addEventListener('dblclick', () => openLibraryItem(item.id));
+    row.addEventListener('dblclick', (event) => {
+      if (!event.target.closest('button')) {
+        openLibraryItem(item.id);
+      }
+    });
     list.appendChild(row);
   });
 }
@@ -1335,21 +1207,19 @@ async function openLibraryItem(id) {
     return;
   }
 
-  overlay?.classList.remove('visible');
+  hideOverlay(overlay);
   suppressLibrarySave = true;
-  AppState.resumeTarget = {
-    libraryId: item.id,
-    fileId: item.fileId || item.id,
-    title: item.title || item.fileName,
-    chapter: item.chapter || 0,
-    scrollTop: item.scrollTop || 0,
-    rsvpIndex: item.rsvpIndex || 0,
-  };
 
   try {
     if (item.kind === 'paste') {
-      await handlePastedText(item.textContent || '', item.title || 'Pasted Text', true, { libraryItem: item });
+      if (typeof item.textContent !== 'string') {
+        throw new Error('The saved pasted-text payload is missing.');
+      }
+      await handlePastedText(item.textContent, item.title || 'Pasted Text', true, { libraryItem: item });
     } else {
+      if (!(item.blob instanceof Blob)) {
+        throw new Error('The saved file payload is missing.');
+      }
       const file = new File([item.blob], item.fileName || item.title || 'book', {
         type: item.mimeType || 'application/octet-stream',
         lastModified: item.lastModified || Date.now(),
@@ -1365,140 +1235,168 @@ async function openLibraryItem(id) {
   }
 }
 
-function escapeHTML(value) {
-  return String(value ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
 async function handleFile(file, options = {}) {
-  clearResources();
-  document.getElementById('drop-zone').classList.add('hidden');
-  setLoadIndicator(`Loading ${file.name}...`, true);
-  const arrayBuffer = await file.arrayBuffer();
-
+  const loadId = ++activeLoadId;
+  const pendingResources = [];
+  const dropZone = document.getElementById('drop-zone');
   const fileId = options.libraryItem?.fileId || makeFileId(file);
   const libraryId = options.libraryItem?.id || fileId;
-  AppState.book = { name: file.name, fileId, libraryId, kind: 'file' };
+  let keepStatusMessage = false;
 
-  // Persist the FileSystemFileHandle in IndexedDB when available (drag-and-drop
-  // or upload via <input> don't give us a handle, so we skip it here).
-  // Uploads and drops do not expose a reusable file handle.
-
-  const ext = getFileExtension(file);
-  let parsed = { chapters: [], toc: [] };
-
+  dropZone.classList.add('hidden');
+  setReaderNotice('');
+  setLoadIndicator(`Loading ${file.name}...`, true);
   try {
+    if (file.size > MAX_LOCAL_FILE_BYTES) {
+      throw new Error('Files larger than 250 MB are not supported.');
+    }
+    const arrayBuffer = await file.arrayBuffer();
+    if (loadId !== activeLoadId) {
+      return false;
+    }
+
+    const ext = getFileExtension(file);
+    let parsed = { chapters: [], toc: [] };
     if (ext === 'pdf') {
       parsed = await parsePDF(arrayBuffer, (page, total) => {
-        setLoadIndicator(`Parsing PDF ${page}/${total}`, true);
+        if (loadId === activeLoadId) {
+          setLoadIndicator(`Parsing PDF ${page}/${total}`, true);
+        }
       });
     } else if (ext === 'epub') {
       parsed = await parseEPUB(arrayBuffer, (idx, total) => {
-        setLoadIndicator(`Parsing EPUB ${idx}/${total}`, true);
-      }, AppState.resources);
+        if (loadId === activeLoadId) {
+          setLoadIndicator(`Parsing EPUB ${idx}/${total}`, true);
+        }
+      }, pendingResources);
+    } else if (['mobi', 'azw', 'azw3', 'fb2'].includes(ext)) {
+      throw new Error('MOBI, AZW, and FB2 are not supported. Convert the book to EPUB or TXT first.');
     } else {
       parsed = await parseTextFormats(arrayBuffer, file.name);
     }
-  } catch (error) {
-    console.error('Failed to parse file.', error);
-    const dropZone = document.getElementById('drop-zone');
-    dropZone.classList.remove('hidden');
-    dropZone.classList.remove('dragover');
-    dropZone.innerHTML = `
-      <h2 style="font-family:var(--font-main); margin-bottom:0.25rem;">Could not open this file</h2>
-      <p style="margin:0.2rem 0; color:var(--text-muted);">Try another EPUB or export to PDF/TXT and re-import.</p>
-      <p style="margin:0.4rem 0 0; color:var(--text-muted);">Technical detail: parser failed for ${file.name}</p>
-    `;
-    setLoadIndicator('', false);
-    return;
-  }
 
-  const parsedChapters = (parsed.chapters || []).map((chapter, idx) => ({
-    title: chapter.title || `Chapter ${idx + 1}`,
-    content: chapter.content || '<p></p>',
-    originalContent: chapter.originalContent || chapter.content || '<p></p>',
-    href: chapter.href || '',
-  })).filter((chapter) => (chapter.content || '').trim().length > 0);
+    if (loadId !== activeLoadId) {
+      revokeObjectURLs(pendingResources);
+      return false;
+    }
 
-  AppState.chapters = normalizeChapterTitles(parsedChapters, file.name);
-  tocCollapsed = isCompactLayout();
+    const parsedChapters = (parsed.chapters || []).map((chapter, idx) => ({
+      title: chapter.title || `Chapter ${idx + 1}`,
+      content: chapter.content || '<p></p>',
+      originalContent: chapter.originalContent || chapter.content || '<p></p>',
+      href: chapter.href || '',
+      pageNumber: chapter.pageNumber || null,
+      isPdfPage: chapter.isPdfPage === true,
+    })).filter((chapter) => (chapter.content || '').trim().length > 0);
 
-  if (!AppState.chapters.length) {
-    AppState.chapters = [{
-      title: 'Chapter 1',
-      content: '<p>No readable content found in this file.</p>',
-      originalContent: '<p>No readable content found in this file.</p>',
-    }];
+    const chapters = normalizeChapterTitles(parsedChapters, file.name);
+    if (!chapters.length) {
+      chapters.push({
+        title: 'Chapter 1',
+        content: '<p>No readable content found in this file.</p>',
+        originalContent: '<p>No readable content found in this file.</p>',
+        href: '',
+      });
+    }
+
+    const libraryItem = options.libraryItem || (
+      AppState.settings.historyEnabled !== false
+        ? await getLibraryItem(libraryId).catch(() => null)
+        : null
+    );
+    if (loadId !== activeLoadId) {
+      revokeObjectURLs(pendingResources);
+      return false;
+    }
+
+    const legacyProgress = libraryItem ? null : restoreProgress(file.name);
+    const resumeChapter = libraryItem?.chapter ?? legacyProgress?.chapter ?? 0;
+    const resumeIndex = libraryItem?.rsvpIndex ?? legacyProgress?.wordIndex ?? 0;
+    const resumeScroll = libraryItem?.scrollTop ?? legacyProgress?.scrollTop ?? 0;
+
+    clearResources();
+    AppState.resources = pendingResources;
+    AppState.book = { name: file.name, fileId, libraryId, kind: 'file', format: ext };
+    AppState.chapters = chapters;
+    AppState.currentChapter = Math.max(0, Math.min(chapters.length - 1, Number(resumeChapter) || 0));
+    AppState.rsvp.index = Math.max(0, Number(resumeIndex) || 0);
     tocCollapsed = isCompactLayout();
-  }
 
-  AppState.toc = parsed.toc || [];
-
-  const libraryItem = options.libraryItem || (AppState.settings.historyEnabled !== false ? await getLibraryItem(libraryId).catch(() => null) : null);
-  const resumed = libraryItem || restoreProgress(file.name);
-  if (libraryItem) {
-    AppState.currentChapter = Number.isInteger(libraryItem.chapter) ? libraryItem.chapter : 0;
-    AppState.rsvp.index = Number.isInteger(libraryItem.rsvpIndex) ? libraryItem.rsvpIndex : 0;
-  } else if (!resumed) {
-    AppState.currentChapter = 0;
-    AppState.rsvp.index = 0;
-  }
-
-  renderTOC();
-  renderClassicReader();
-  updateModeUI();
-
-  if (libraryItem?.scrollTop) {
-    requestAnimationFrame(() => {
-      document.getElementById('reader-area').scrollTop = libraryItem.scrollTop;
-    });
-  }
-
-  if (!suppressLibrarySave && AppState.settings.historyEnabled !== false) {
-    try {
-      await putLibraryItem({
-        ...(libraryItem || {}),
-        id: libraryId,
-        kind: 'file',
-        title: file.name,
-        fileName: file.name,
-        fileId,
-        mimeType: file.type || 'application/octet-stream',
-        size: file.size,
-        lastModified: file.lastModified,
-        blob: file,
-        chapter: AppState.currentChapter,
-        scrollTop: libraryItem?.scrollTop || document.getElementById('reader-area').scrollTop || 0,
-        rsvpIndex: AppState.rsvp.index || 0,
-        lastReadAt: Date.now(),
-      });
-    } catch (error) {
-      console.error('Failed to store file in History.', error);
-      alert('This book is readable now, but it could not be saved to History.');
+    if (ext === 'pdf' && parsed.warnings?.length) {
+      const pageWord = parsed.warnings.length === 1 ? 'page' : 'pages';
+      setReaderNotice(`${parsed.warnings.length} PDF ${pageWord} had no selectable text and may be incomplete. Image-only pages are shown when possible.`);
+    } else if (ext === 'pdf') {
+      setReaderNotice(`${chapters.length} PDF pages are ready. Use Contents or Prev/Next to move through the document.`);
     }
-  }
 
-  // Legacy resume target support for older sessions.
-  const rt = AppState.resumeTarget;
-  if (rt && (rt.fileId === fileId || (!rt.fileId && rt.title === file.name))) {
-    if (Number.isInteger(rt.chapter)) {
-      AppState.currentChapter = rt.chapter;
-      renderClassicReader();
-    }
-    if (rt.scrollTop) {
+    updateModeUI();
+    renderTOC();
+
+    if (resumeScroll > 0) {
       requestAnimationFrame(() => {
-        document.getElementById('reader-area').scrollTop = rt.scrollTop;
+        if (loadId === activeLoadId) {
+          document.getElementById('reader-area').scrollTop = resumeScroll;
+        }
       });
     }
-    AppState.resumeTarget = null;
-  }
 
-  updateHistoryProgress();
-  setLoadIndicator('', false);
+    if (!suppressLibrarySave && AppState.settings.historyEnabled !== false) {
+      try {
+        await putLibraryItem({
+          ...(libraryItem || {}),
+          id: libraryId,
+          kind: 'file',
+          title: file.name,
+          fileName: file.name,
+          fileId,
+          mimeType: file.type || 'application/octet-stream',
+          format: ext,
+          size: file.size,
+          lastModified: file.lastModified,
+          blob: file,
+          chapter: AppState.currentChapter,
+          scrollTop: resumeScroll,
+          rsvpIndex: AppState.rsvp.index,
+          lastReadAt: Date.now(),
+        });
+      } catch (error) {
+        console.error('Failed to store file in History.', error);
+        alert('This book is readable now, but it could not be saved to History.');
+      }
+    }
+
+    updateHistoryProgress();
+    return true;
+  } catch (error) {
+    revokeObjectURLs(pendingResources);
+    if (loadId !== activeLoadId) {
+      return false;
+    }
+
+    console.error('Failed to parse file.', error);
+    dropZone.classList.toggle('hidden', AppState.chapters.length > 0);
+    dropZone.classList.remove('dragover');
+    const detail = /(?:larger than 250 MB|support is unavailable|are not supported)/i.test(error.message || '')
+      ? error.message
+      : `Could not open ${file.name}. Try EPUB, PDF, or text.`;
+    setLoadIndicator(detail, true);
+    keepStatusMessage = true;
+    return false;
+  } finally {
+    if (loadId === activeLoadId && !keepStatusMessage) {
+      setLoadIndicator('', false);
+    }
+  }
+}
+
+function revokeObjectURLs(resources) {
+  resources.forEach((url) => {
+    try {
+      URL.revokeObjectURL(url);
+    } catch (_error) {
+      // Ignore already-revoked or invalid object URLs.
+    }
+  });
 }
 
 function updateHistoryProgress() {
@@ -1509,20 +1407,17 @@ function scheduleLibraryProgressUpdate(delay = 250) {
   if (!AppState.book?.libraryId || suppressLibrarySave || AppState.settings.historyEnabled === false) return;
   clearTimeout(libraryProgressTimer);
   libraryProgressTimer = setTimeout(() => {
-    updateLibraryProgress().catch((error) => {
+    persistLibraryProgress().catch((error) => {
       console.warn('Could not update History progress:', error);
     });
   }, delay);
 }
 
-async function updateLibraryProgress() {
+async function persistLibraryProgress() {
   if (!AppState.book?.libraryId || suppressLibrarySave || AppState.settings.historyEnabled === false) return;
-  const item = await getLibraryItem(AppState.book.libraryId);
-  if (!item) return;
 
   const readerArea = document.getElementById('reader-area');
-  await putLibraryItem({
-    ...item,
+  await patchLibraryProgress(AppState.book.libraryId, {
     chapter: AppState.currentChapter,
     scrollTop: readerArea?.scrollTop || 0,
     rsvpIndex: AppState.rsvp.index || 0,
@@ -1564,22 +1459,25 @@ function renderTOC() {
   AppState.chapters.forEach((chapter, idx) => {
     const button = document.createElement('button');
     button.className = 'toc-item';
+    button.dataset.chapterIndex = String(idx);
     button.classList.toggle('active', idx === AppState.currentChapter);
     button.textContent = chapter.title || `Chapter ${idx + 1}`;
     button.addEventListener('click', () => {
-      AppState.currentChapter = idx;
-      saveReaderState();
-      renderClassicReader();
-      if (AppState.mode === 'rsvp') {
-        initRSVPMode(getActiveRSVPText());
-      }
+      goToChapter(idx);
       if (isCompactLayout()) {
+        tocCollapsed = true;
         document.getElementById('toc-sidebar')?.classList.remove('visible');
       }
     });
     container.appendChild(button);
   });
   syncTOCVisibility();
+}
+
+function updateTOCActive() {
+  document.querySelectorAll('#toc-list .toc-item').forEach((button) => {
+    button.classList.toggle('active', Number(button.dataset.chapterIndex) === AppState.currentChapter);
+  });
 }
 
 function renderClassicReader() {
@@ -1600,11 +1498,17 @@ function renderClassicReader() {
 
   if (traversal === 'scroll') {
     readerArea.scrollTop = 0;
-    const indices = [AppState.currentChapter];
+    const indices = chapterMode === 'continuous'
+      ? AppState.chapters.map((_, idx) => idx)
+      : [AppState.currentChapter];
 
-    classic.innerHTML = indices.map((idx) => {
-      const body = getChapterHTML(idx, chapterMode === 'continuous');
-      return `<section>${body}</section>${chapterMode === 'continuous' ? '<div class="chapter-divider"></div>' : ''}`;
+    classic.innerHTML = indices.map((idx, position) => {
+      const includeHeading = chapterMode === 'continuous' || AppState.book?.format === 'pdf';
+      const body = getChapterHTML(idx, includeHeading);
+      const divider = chapterMode === 'continuous' && position < indices.length - 1
+        ? '<div class="chapter-divider"></div>'
+        : '';
+      return `<section class="chapter-section" id="chapter-panel-${idx}" data-chapter-index="${idx}">${body}</section>${divider}`;
     }).join('');
 
     if (chapterMode === 'divided') {
@@ -1622,22 +1526,63 @@ function renderClassicReader() {
       ? AppState.chapters.map((_, idx) => idx)
       : [AppState.currentChapter];
 
-    classic.innerHTML = indices.map((idx) => {
+    const pagedContent = indices.map((idx, position) => {
       const content = getChapterHTML(idx, true);
-      return `<section class="chapter-panel" id="chapter-panel-${idx}">${content}</section>`;
+      const divider = chapterMode === 'continuous' && position < indices.length - 1
+        ? '<div class="chapter-divider"></div>'
+        : '';
+      return `<div class="paged-chapter" id="chapter-panel-${idx}" data-chapter-index="${idx}">${content}</div>${divider}`;
     }).join('');
+    classic.innerHTML = `<section class="chapter-panel">${pagedContent}</section>`;
 
     requestAnimationFrame(() => {
       const panel = getPagedPanel();
       if (panel) {
         panel.scrollLeft = 0;
-        panel.onscroll = () => schedulePagedSnap(panel);
+        panel.onscroll = () => {
+          schedulePagedSnap(panel);
+          syncContinuousPagedChapter(panel);
+          scheduleLibraryProgressUpdate();
+        };
+        if (chapterMode === 'continuous' && AppState.currentChapter > 0) {
+          scrollChapterIntoView(AppState.currentChapter, 'auto');
+        }
       }
     });
   }
 
   updateChapterIndicator();
   renderTOC();
+}
+
+function syncContinuousPagedChapter(panel) {
+  if (AppState.settings.chapterMode !== 'continuous') {
+    return;
+  }
+
+  const chapters = [...panel.querySelectorAll('.paged-chapter')];
+  if (!chapters.length) {
+    return;
+  }
+
+  const currentOffset = Math.abs(panel.scrollLeft);
+  let active = chapters[0];
+  let distance = Number.POSITIVE_INFINITY;
+  for (const chapter of chapters) {
+    const chapterOffset = Math.abs(chapter.offsetLeft - panel.offsetLeft);
+    const nextDistance = Math.abs(chapterOffset - currentOffset);
+    if (nextDistance < distance) {
+      active = chapter;
+      distance = nextDistance;
+    }
+  }
+
+  const activeIndex = Number(active.dataset.chapterIndex) || 0;
+  if (activeIndex !== AppState.currentChapter) {
+    AppState.currentChapter = activeIndex;
+    updateChapterIndicator();
+    updateTOCActive();
+  }
 }
 
 function getActiveRSVPText() {
@@ -1682,7 +1627,6 @@ function updateModeUI() {
   const rsvpReader = document.getElementById('rsvp-reader');
   const rsvpControls = document.getElementById('rsvp-controls');
   const rotControls = document.getElementById('rot-controls');
-  const aiBtn = document.getElementById('ai-btn');
 
   // Hard gate: replacements can never be active outside ROT mode.
   if (AppState.mode !== 'rot') {
@@ -1698,11 +1642,6 @@ function updateModeUI() {
   rsvpReader.style.display = AppState.mode === 'rsvp' ? 'flex' : 'none';
   rsvpControls.style.display = AppState.mode === 'rsvp' ? 'flex' : 'none';
   rotControls.style.display = AppState.mode === 'rot' ? 'flex' : 'none';
-  aiBtn.classList.toggle('hidden', AppState.mode !== 'rot');
-  if (AppState.mode !== 'rot') {
-    aiBtn.value = '';
-  }
-
   if (AppState.mode === 'rsvp') {
     initRSVPMode(getActiveRSVPText());
   } else {

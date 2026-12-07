@@ -2,10 +2,13 @@
   "name": "readrot",
   "version": "1.0.0",
   "description": "Client-side reading app for PDF, EPUB, and text formats.",
+  "type": "module",
   "main": "index.html",
   "scripts": {
+    "check": "node scripts/check.mjs && node --test",
     "dev": "npx http-server -c-1 -p 8080",
-    "start": "npx http-server -c-1 -p 8080"
+    "start": "npx http-server -c-1 -p 8080",
+    "test": "node --test"
   },
   "keywords": [
     "reader",

@@ -1,21 +1,4 @@
-function sanitizeHTML(html) {
-  const template = document.createElement('template');
-  template.innerHTML = html;
-  template.content.querySelectorAll('script, style, iframe, object, embed').forEach((el) => el.remove());
-  template.content.querySelectorAll('*').forEach((el) => {
-    [...el.attributes].forEach((attr) => {
-      const name = attr.name.toLowerCase();
-      if (name.startsWith('on')) {
-        el.removeAttribute(attr.name);
-      }
-      // specifically allow src for img, but we will rewrite it
-      if (name === 'src' && el.tagName !== 'IMG') {
-         el.removeAttribute(attr.name);
-      }
-    });
-  });
-  return template.innerHTML;
-}
+import { sanitizeHTML } from '../utils/html.js';
 
 /**
  * Resolves relative paths in HTML to Blob URLs from the EPUB archive.
@@ -31,7 +14,8 @@ async function resolveEpubResources(html, bookOrZip, baseDir, resources) {
       continue;
     }
 
-    const fullPath = joinPath(baseDir, src);
+    const resourcePath = src.split(/[?#]/, 1)[0];
+    const fullPath = joinPath(baseDir, resourcePath);
     try {
       let blob;
       // Handle epub.js Archive
@@ -40,7 +24,7 @@ async function resolveEpubResources(html, bookOrZip, baseDir, resources) {
       } 
       // Handle JSZip
       else if (typeof bookOrZip.file === 'function') {
-        const file = bookOrZip.file(fullPath) || bookOrZip.file(decodeURIComponent(fullPath));
+        const file = bookOrZip.file(fullPath) || bookOrZip.file(safeDecodeURIComponent(fullPath));
         if (file) {
           blob = await file.async('blob');
         }
@@ -109,11 +93,19 @@ function cleanTitle(value) {
 }
 
 function titleFromPath(path, fallback) {
-  const leaf = decodeURIComponent(String(path || '').split('/').pop() || '')
+  const leaf = safeDecodeURIComponent(String(path || '').split('/').pop() || '')
     .replace(/\.(xhtml|html|htm|xml)$/i, '')
     .replace(/[_-]+/g, ' ')
     .trim();
   return cleanTitle(leaf) || fallback;
+}
+
+function safeDecodeURIComponent(value) {
+  try {
+    return decodeURIComponent(value);
+  } catch (_error) {
+    return value;
+  }
 }
 
 function getEpubJsBookTitle(book) {
@@ -205,59 +197,81 @@ async function loadSpineItem(book, item) {
 
 async function parseWithEpubJs(arrayBuffer, onProgress, resources = []) {
   const book = ePub(arrayBuffer);
-  await book.ready;
+  try {
+    await book.ready;
 
-  const toc = flattenToc(book.navigation?.toc || []);
-  const bookTitle = getEpubJsBookTitle(book);
-  const chapters = [];
-  const spineItems = getSpineItems(book);
+    const toc = flattenToc(book.navigation?.toc || []);
+    const bookTitle = getEpubJsBookTitle(book);
+    const chapters = [];
+    const spineItems = getSpineItems(book);
 
-  for (let i = 0; i < spineItems.length; i++) {
-    const item = spineItems[i];
-    const loaded = await loadSpineItem(book, item);
-    const html = loaded.html;
-    if (html) {
-      const tempDiv = document.createElement('div');
-      tempDiv.innerHTML = html;
-      const bodyContent = tempDiv.querySelector('body')?.innerHTML || html;
-      const baseDir = loaded.href.includes('/') ? loaded.href.slice(0, loaded.href.lastIndexOf('/')) : '';
-      const resolved = await resolveEpubResources(bodyContent, book, baseDir, resources);
-      const safe = sanitizeHTML(resolved);
+    for (let i = 0; i < spineItems.length; i++) {
+      const item = spineItems[i];
+      const loaded = await loadSpineItem(book, item);
+      try {
+        const html = loaded.html;
+        if (html) {
+          const bodyContent = extractBodyHtml(html);
+          const inertSource = sanitizeHTML(bodyContent, {
+            allowRelativeImages: true,
+            allowBlobImages: false,
+          });
+          const baseDir = loaded.href.includes('/') ? loaded.href.slice(0, loaded.href.lastIndexOf('/')) : '';
+          const resolved = await resolveEpubResources(inertSource, book, baseDir, resources);
+          const safe = sanitizeHTML(resolved);
 
-      if (safe.trim()) {
-        const tocTitle = cleanTitle(findTocTitle(loaded.href, toc));
-        const headingTitle = chapterTitleFromHtml(html, '', bookTitle);
-        const fallbackTitle = titleFromPath(loaded.href || loaded.idref, `Chapter ${chapters.length + 1}`);
-        chapters.push({
-          title: isBookTitleRepeat(tocTitle, bookTitle)
-            ? (headingTitle || fallbackTitle)
-            : (tocTitle || headingTitle || fallbackTitle),
-          content: safe,
-          originalContent: safe,
-          href: loaded.href,
-        });
+          if (safe.trim()) {
+            const tocTitle = cleanTitle(findTocTitle(loaded.href, toc));
+            const headingTitle = chapterTitleFromHtml(html, '', bookTitle);
+            const fallbackTitle = titleFromPath(loaded.href || loaded.idref, `Chapter ${chapters.length + 1}`);
+            chapters.push({
+              title: isBookTitleRepeat(tocTitle, bookTitle)
+                ? (headingTitle || fallbackTitle)
+                : (tocTitle || headingTitle || fallbackTitle),
+              content: safe,
+              originalContent: safe,
+              href: loaded.href,
+            });
+          }
+        }
+
+        if (typeof onProgress === 'function') {
+          onProgress(i + 1, Math.max(1, spineItems.length));
+        }
+      } finally {
+        try {
+          loaded.unload();
+        } catch (error) {
+          console.warn('Failed to unload EPUB spine item.', error);
+        }
       }
     }
 
-    if (typeof onProgress === 'function') {
-      onProgress(i + 1, Math.max(1, spineItems.length));
+    return {
+      chapters,
+      toc: chapters.map((chapter, idx) => ({
+        label: chapter.title,
+        chapterIndex: idx,
+      })),
+    };
+  } finally {
+    if (typeof book.destroy === 'function') {
+      try {
+        await book.destroy();
+      } catch (error) {
+        console.warn('Failed to destroy EPUB parser state.', error);
+      }
     }
-
-    loaded.unload();
   }
-
-  return {
-    chapters,
-    toc: chapters.map((chapter, idx) => ({
-      label: chapter.title,
-      chapterIndex: idx,
-    })),
-  };
 }
 
 function parseXml(xmlText) {
   const parser = new DOMParser();
-  return parser.parseFromString(xmlText, 'application/xml');
+  const document = parser.parseFromString(xmlText, 'application/xml');
+  if (document.querySelector('parsererror')) {
+    throw new Error('Invalid EPUB XML document.');
+  }
+  return document;
 }
 
 function getFirstByLocalName(doc, name) {
@@ -384,7 +398,14 @@ async function parseWithJsZip(arrayBuffer, onProgress, resources = []) {
     }
 
     const fullPath = joinPath(opfDir, item.href);
-    const file = zip.file(fullPath) || zip.file(decodeURIComponent(fullPath));
+    let file = zip.file(fullPath);
+    if (!file) {
+      try {
+        file = zip.file(safeDecodeURIComponent(fullPath));
+      } catch (_) {
+        // A malformed percent escape should not abort the rest of the spine.
+      }
+    }
     if (!file) {
       if (typeof onProgress === 'function') {
         onProgress(i + 1, Math.max(1, spineNodes.length));
@@ -394,7 +415,12 @@ async function parseWithJsZip(arrayBuffer, onProgress, resources = []) {
 
     const html = await file.async('text');
     const body = extractBodyHtml(html);
-    const resolved = await resolveEpubResources(body, zip, opfDir, resources);
+    const inertSource = sanitizeHTML(body, {
+      allowRelativeImages: true,
+      allowBlobImages: false,
+    });
+    const chapterDir = fullPath.includes('/') ? fullPath.slice(0, fullPath.lastIndexOf('/')) : '';
+    const resolved = await resolveEpubResources(inertSource, zip, chapterDir, resources);
     const safe = sanitizeHTML(resolved);
 
     if (safe.trim()) {
@@ -421,22 +447,44 @@ async function parseWithJsZip(arrayBuffer, onProgress, resources = []) {
   };
 }
 
+function revokeResourceURLs(resources) {
+  for (const resource of resources) {
+    try {
+      URL.revokeObjectURL(resource);
+    } catch (_) {
+      // Ignore cleanup failures for an already-revoked or invalid URL.
+    }
+  }
+  resources.length = 0;
+}
+
 export async function parseEPUB(arrayBuffer, onProgress, resources = []) {
   let epubJsError = null;
+  const epubJsResources = [];
 
   try {
-    const parsed = await parseWithEpubJs(arrayBuffer, onProgress, resources);
+    const parsed = await parseWithEpubJs(arrayBuffer, onProgress, epubJsResources);
     if ((parsed.chapters || []).length > 0) {
+      resources.push(...epubJsResources);
       return parsed;
     }
   } catch (error) {
     epubJsError = error;
   }
+  revokeResourceURLs(epubJsResources);
 
-  const zipParsed = await parseWithJsZip(arrayBuffer, onProgress, resources);
-  if ((zipParsed.chapters || []).length > 0) {
-    return zipParsed;
+  const zipResources = [];
+  try {
+    const zipParsed = await parseWithJsZip(arrayBuffer, onProgress, zipResources);
+    if ((zipParsed.chapters || []).length > 0) {
+      resources.push(...zipResources);
+      return zipParsed;
+    }
+  } catch (error) {
+    revokeResourceURLs(zipResources);
+    throw error;
   }
+  revokeResourceURLs(zipResources);
 
   throw epubJsError || new Error('Unable to extract readable EPUB chapters.');
 }
