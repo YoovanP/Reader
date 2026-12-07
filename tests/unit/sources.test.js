@@ -1,3 +1,5 @@
+// @vitest-environment jsdom
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -166,7 +168,7 @@ describe('custom OPDS sources', () => {
     expect(second.id).toBe('source-2');
 
     SourceManager.saveCustomSource(
-      { id: 'source-1', name: 'Renamed', url: 'https://catalog.example.org/feed' },
+      { id: first.providerId, name: 'Renamed', url: 'https://catalog.example.org/feed' },
       { storage },
     );
     expect(SourceManager.listCustomSources({ storage })).toEqual([
@@ -184,7 +186,7 @@ describe('custom OPDS sources', () => {
       },
     ]);
 
-    expect(SourceManager.deleteCustomSource('source-2', { storage })).toMatchObject({
+    expect(SourceManager.deleteCustomSource(second.providerId, { storage })).toMatchObject({
       id: 'source-2',
     });
     expect(SourceManager.deleteCustomSource('source-2', { storage })).toBeNull();
@@ -217,6 +219,14 @@ describe('custom OPDS sources', () => {
     expect(() =>
       SourceManager.saveCustomSource({ name: 'x', url: 'https://a.example/' }, { storage: broken }),
     ).toThrow(expect.objectContaining({ code: CODES.STORAGE_UNAVAILABLE }));
+  });
+
+  it('rejects an address that exceeds the size limit after HTTPS canonicalization', () => {
+    const url = 'https://catalog.example.org/' + String.fromCodePoint(0xe9).repeat(400);
+    expect(() =>
+      SourceManager.saveCustomSource({ name: 'Book catalog', url }, { storage }),
+    ).toThrow(expect.objectContaining({ code: CODES.INVALID_URL }));
+    expect(SourceManager.listCustomSources({ storage })).toEqual([]);
   });
 
   it('drops tampered records when loading', () => {
@@ -332,7 +342,7 @@ describe('SourceManager.search', () => {
       formats: { 'application/epub+zip': 'https://standardebooks.org/files/middlemarch.epub' },
       summary: 'An English novel.',
     });
-    expect(result.entries[1].url).toBe('urn:example:2');
+    expect(result.entries[1]).toMatchObject({ id: 'urn:example:2', url: '' });
   });
 
   it('reads custom OPDS Atom and JSON feeds', async () => {
@@ -362,6 +372,78 @@ describe('SourceManager.search', () => {
         summary: 'A novel.',
       },
     ]);
+  });
+
+  it('accepts an empty Atom catalog and rejects truncated XML and HTML pages', async () => {
+    SourceManager.saveCustomSource(
+      { name: 'My Library', url: 'https://catalog.example/opds' },
+      { storage },
+    );
+    const empty = '<feed xmlns="http://www.w3.org/2005/Atom"><title>Empty</title></feed>';
+    for (const providerId of ['source-1', 'standard-ebooks']) {
+      await expect(
+        SourceManager.search(providerId, 'fiction', {
+          fetchImpl: async () => textResponse(empty),
+          storage,
+        }),
+      ).resolves.toMatchObject({ entries: [] });
+
+      for (const markup of [
+        OPDS_ATOM.replace('</feed>', ''),
+        '<html><body>Catalog</body></html>',
+      ]) {
+        await expect(
+          SourceManager.search(providerId, 'fiction', {
+            fetchImpl: async () => textResponse(markup),
+            storage,
+          }),
+        ).rejects.toMatchObject({ code: CODES.INVALID_RESPONSE });
+      }
+    }
+  });
+
+  it('skips Gutendex records missing a valid title or numeric ID', async () => {
+    const result = await SourceManager.search('gutenberg', 'fiction', {
+      fetchImpl: async () =>
+        jsonResponse({
+          results: [
+            { id: null, title: 'A book' },
+            { id: 6, title: '   ' },
+            { id: 7, title: 'Another book' },
+          ],
+        }),
+    });
+    expect(result.entries.map(({ id, title }) => ({ id, title }))).toEqual([
+      { id: '7', title: 'Another book' },
+    ]);
+  });
+
+  it('limits the search query without splitting UTF-16 character pairs', async () => {
+    const letter = String.fromCodePoint(0x1f680);
+    const query = 'x'.repeat(199) + letter;
+    const result = await SourceManager.search('gutenberg', query + 'last', {
+      fetchImpl: async () => jsonResponse({ results: [] }),
+    });
+    expect(result.query).toBe(query);
+    expect(result.officialUrl.endsWith(encodeURIComponent(letter))).toBe(true);
+  });
+
+  it('cancels unread catalog response bodies on early rejection', async () => {
+    for (const [status, length, code] of [
+      [503, 4, CODES.HTTP],
+      [200, 32, CODES.TOO_LARGE],
+    ]) {
+      const cancel = vi.fn();
+      const fetchImpl = async () =>
+        new Response(new ReadableStream({ cancel }), {
+          status,
+          headers: { 'content-length': String(length) },
+        });
+      await expect(
+        SourceManager.search('gutenberg', 'fiction', { fetchImpl, maxBytes: 16 }),
+      ).rejects.toMatchObject({ code });
+      expect(cancel).toHaveBeenCalledOnce();
+    }
   });
 
   it('reports membership for 401 and HTTP errors otherwise', async () => {

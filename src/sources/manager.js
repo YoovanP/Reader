@@ -160,7 +160,8 @@ function decodeEntities(value) {
 }
 
 function stripTags(value) {
-  return decodeEntities(String(value ?? '').replace(/<[^>]*>/g, ' '))
+  if (typeof value !== 'string') return '';
+  return decodeEntities(value.replace(/<[^>]*>/g, ' '))
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -174,7 +175,7 @@ function truncate(value, max) {
  * Relative acquisition hrefs may be resolved against the catalog URL.
  */
 function safeLink(raw, baseUrl) {
-  const value = String(raw ?? '').trim();
+  const value = typeof raw === 'string' ? raw.trim() : '';
   if (!value || value.startsWith('#')) return null;
   let parsed;
   try {
@@ -187,10 +188,13 @@ function safeLink(raw, baseUrl) {
 }
 
 function normalizeQuery(query) {
-  return String(query ?? '')
+  const normalized = String(query ?? '')
     .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 200);
+    .trim();
+  return Array.from(normalized.slice(0, 400))
+    .slice(0, 200)
+    .join('')
+    .replace(/[\uD800-\uDFFF]/gu, '\uFFFD');
 }
 
 function sourceIdFromStorageId(id) {
@@ -229,6 +233,9 @@ function validateCatalogUrl(url) {
       CATALOG_ERROR_CODES.INVALID_URL,
       'OPDS catalog URLs must use HTTPS without embedded credentials.',
     );
+  }
+  if (parsed.href.length > MAX_URL_LENGTH) {
+    throw new CatalogError(CATALOG_ERROR_CODES.INVALID_URL, 'The HTTPS catalog URL is too long.');
   }
   return parsed.href;
 }
@@ -297,9 +304,14 @@ function resolveProviderWith(providerId, storage) {
   return record ? customSourceToProvider(record) : null;
 }
 
+function cancelBody(body) {
+  body?.cancel().catch(() => {});
+}
+
 async function readBoundedResponse(response, maxBytes) {
   const declared = Number(response.headers?.get?.('content-length'));
   if (Number.isFinite(declared) && declared > maxBytes) {
+    cancelBody(response.body);
     throw catalogError(CATALOG_ERROR_CODES.TOO_LARGE);
   }
   if (!response.body || typeof response.body.getReader !== 'function') {
@@ -313,22 +325,20 @@ async function readBoundedResponse(response, maxBytes) {
   const decoder = new TextDecoder();
   let received = 0;
   let text = '';
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    received += value.byteLength;
-    if (received > maxBytes) {
-      try {
-        await reader.cancel();
-      } catch (_error) {
-        // Ignore cancellation failures after the size limit is reached.
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return text + decoder.decode();
+      received += value.byteLength;
+      if (received > maxBytes) {
+        cancelBody(reader);
+        throw catalogError(CATALOG_ERROR_CODES.TOO_LARGE);
       }
-      throw catalogError(CATALOG_ERROR_CODES.TOO_LARGE);
+      text += decoder.decode(value, { stream: true });
     }
-    text += decoder.decode(value, { stream: true });
+  } finally {
+    reader.releaseLock();
   }
-  text += decoder.decode();
-  return text;
 }
 
 /**
@@ -391,10 +401,12 @@ async function fetchCatalogText(url, options) {
       }
 
       if (response.type === 'opaqueredirect') {
+        cancelBody(response.body);
         throw catalogError(CATALOG_ERROR_CODES.REDIRECTED, { providerId });
       }
 
       if (response.status >= 300 && response.status < 400) {
+        cancelBody(response.body);
         const location = response.headers?.get?.('location');
         const next = safeLink(location, currentUrl);
         if (!next || redirects >= CATALOG_MAX_REDIRECTS) {
@@ -403,7 +415,10 @@ async function fetchCatalogText(url, options) {
         currentUrl = next;
         continue;
       }
-      if (!response.ok) throw httpError(response.status, providerId);
+      if (!response.ok) {
+        cancelBody(response.body);
+        throw httpError(response.status, providerId);
+      }
 
       let text;
       try {
@@ -420,58 +435,64 @@ async function fetchCatalogText(url, options) {
   }
 }
 
-function parseAtomEntries(xml, feedUrl) {
-  const entries = [];
-  const blocks = xml.match(/<(?:\w+:)?entry\b[\s\S]*?<\/(?:\w+:)?entry>/gi) || [];
-  for (const block of blocks) {
-    if (entries.length >= CATALOG_MAX_ENTRIES) break;
-    const idRaw = block.match(/<(?:\w+:)?id>([\s\S]*?)<\/(?:\w+:)?id>/i)?.[1] || '';
-    const titleRaw = block.match(/<(?:\w+:)?title\b[^>]*>([\s\S]*?)<\/(?:\w+:)?title>/i)?.[1] || '';
-    const summaryRaw =
-      block.match(/<(?:\w+:)?summary\b[^>]*>([\s\S]*?)<\/(?:\w+:)?summary>/i)?.[1] ||
-      block.match(/<(?:\w+:)?content\b[^>]*>([\s\S]*?)<\/(?:\w+:)?content>/i)?.[1] ||
-      '';
-    const title = truncate(stripTags(titleRaw), 300);
-    const id = stripTags(idRaw);
-    if (!title || !id) continue;
+const ATOM_NAMESPACE = 'http://www.w3.org/2005/Atom';
 
-    const authors = [];
-    for (const match of block.matchAll(/<(?:\w+:)?author\b[^>]*>([\s\S]*?)<\/(?:\w+:)?author>/gi)) {
-      const name = stripTags(
-        match[1].match(/<(?:\w+:)?name>([\s\S]*?)<\/(?:\w+:)?name>/i)?.[1] || '',
-      );
-      if (name && !authors.includes(name)) authors.push(truncate(name, 120));
+function atomChildren(node, name) {
+  return Array.from(node.children).filter(
+    (child) => child.localName === name && child.namespaceURI === ATOM_NAMESPACE,
+  );
+}
+
+function atomText(node, name) {
+  return stripTags(atomChildren(node, name)[0]?.textContent);
+}
+
+function parseAtomEntries(xml, feedUrl) {
+  if (typeof DOMParser !== 'function' || /<!DOCTYPE/i.test(xml)) {
+    throw catalogError(CATALOG_ERROR_CODES.INVALID_RESPONSE);
+  }
+  const feed = new DOMParser().parseFromString(xml, 'application/xml').documentElement;
+  if (feed?.localName !== 'feed' || feed.namespaceURI !== ATOM_NAMESPACE) {
+    throw catalogError(CATALOG_ERROR_CODES.INVALID_RESPONSE);
+  }
+
+  const entries = [];
+  for (const entry of atomChildren(feed, 'entry')) {
+    if (entries.length >= CATALOG_MAX_ENTRIES) break;
+    const id = atomText(entry, 'id');
+    const title = truncate(atomText(entry, 'title'), 300);
+    if (!id || !title) continue;
+
+    const authors = new Set();
+    for (const author of atomChildren(entry, 'author')) {
+      const name = atomText(author, 'name');
+      if (name) authors.add(truncate(name, 120));
     }
 
     let pageUrl = null;
     const formats = {};
-    for (const link of block.matchAll(/<(?:\w+:)?link\b[^>]*>/gi)) {
-      const tag = link[0];
-      const attr = (name) =>
-        decodeEntities(
-          tag.match(new RegExp(`(?:^|\\s)${name}\\s*=\\s*["']([^"']*)["']`, 'i'))?.[1] || '',
-        );
-      const hrefValue = attr('href');
-      const rels = attr('rel').toLowerCase().split(/\s+/).filter(Boolean);
-      const type = attr('type').toLowerCase();
-      if (!rels.length) rels.push('alternate');
-      if (rels.includes('alternate') && !rels.includes('self') && !pageUrl) {
-        pageUrl = safeLink(hrefValue, feedUrl);
-      }
-      const isAcquisition = rels.some((rel) => rel.startsWith('http://opds-spec.org/acquisition'));
-      if (isAcquisition && type && !formats[type]) {
-        const acquisitionUrl = safeLink(hrefValue, feedUrl);
-        if (acquisitionUrl) formats[type] = acquisitionUrl;
+    for (const link of atomChildren(entry, 'link')) {
+      const href = safeLink(link.getAttribute('href'), feedUrl);
+      if (!href) continue;
+      const rels = (link.getAttribute('rel') || 'alternate').toLowerCase().split(/\s+/);
+      const type = (link.getAttribute('type') ?? '').toLowerCase();
+      if (rels.includes('alternate') && !pageUrl) pageUrl = href;
+      if (
+        type &&
+        !formats[type] &&
+        rels.some((rel) => rel.startsWith('http://opds-spec.org/acquisition'))
+      ) {
+        formats[type] = href;
       }
     }
 
     entries.push({
       id,
       title,
-      authors,
-      url: pageUrl || id,
+      authors: [...authors],
+      url: pageUrl || safeLink(id) || '',
       formats,
-      summary: truncate(stripTags(summaryRaw), 400),
+      summary: truncate(atomText(entry, 'summary') || atomText(entry, 'content'), 400),
     });
   }
   return entries;
@@ -532,7 +553,9 @@ function parseGutendexResults(text, officialUrl) {
   if (!Array.isArray(data?.results)) throw catalogError(CATALOG_ERROR_CODES.INVALID_RESPONSE);
   const entries = [];
   for (const book of data.results.slice(0, CATALOG_MAX_ENTRIES)) {
-    if (!book || book.id === undefined || typeof book.title !== 'string') continue;
+    if (!Number.isSafeInteger(book?.id) || book.id <= 0) continue;
+    const title = truncate(stripTags(book.title), 300);
+    if (!title) continue;
     const id = String(book.id);
     const formats = {};
     const rawFormats = book.formats && typeof book.formats === 'object' ? book.formats : {};
@@ -546,7 +569,7 @@ function parseGutendexResults(text, officialUrl) {
     const summaries = Array.isArray(book.summaries) ? book.summaries : [];
     entries.push({
       id,
-      title: truncate(stripTags(book.title), 300),
+      title,
       authors,
       url: safeLink(`https://www.gutenberg.org/ebooks/${encodeURIComponent(id)}`) || officialUrl,
       formats,
@@ -592,7 +615,7 @@ export class SourceManager {
     const records = readCustomSourceRecords(storage);
     let id;
     if (input.id !== undefined && input.id !== null && input.id !== '') {
-      id = validateCustomSourceId(String(input.id));
+      id = validateCustomSourceId(sourceIdFromStorageId(String(input.id)));
       const index = records.findIndex((record) => record.id === id);
       if (index === -1) throw catalogError(CATALOG_ERROR_CODES.UNKNOWN_SOURCE);
       records[index] = { id, name, url };
@@ -614,7 +637,7 @@ export class SourceManager {
   static deleteCustomSource(id, options = {}) {
     const storage = resolveStorage(options.storage);
     if (!storage) throw catalogError(CATALOG_ERROR_CODES.STORAGE_UNAVAILABLE);
-    const target = sourceIdFromStorageId(validateCustomSourceId(String(id ?? '')));
+    const target = validateCustomSourceId(sourceIdFromStorageId(String(id ?? '')));
     const records = readCustomSourceRecords(storage);
     const index = records.findIndex((record) => record.id === target);
     if (index === -1) return null;
@@ -627,13 +650,14 @@ export class SourceManager {
     const provider = this.findProvider(providerId);
     if (!provider) return null;
 
-    const identifier = this.detectIdentifier(query);
+    const text = normalizeQuery(query);
+    const identifier = this.detectIdentifier(text);
     if (identifier && provider.directUrl && provider.directIdentifiers?.includes(identifier.type)) {
       return provider.directUrl.replace('{id}', identifier.value);
     }
 
     if (!provider.url.includes('{query}')) return provider.url;
-    return provider.url.replace('{query}', encodeURIComponent(query));
+    return provider.url.replace('{query}', encodeURIComponent(text));
   }
 
   static findProvider(providerId) {
@@ -744,8 +768,6 @@ export class SourceManager {
         }
       } else {
         entries = parseAtomEntries(trimmed, finalUrl);
-        if (!entries.length)
-          throw catalogError(CATALOG_ERROR_CODES.INVALID_RESPONSE, { providerId });
       }
       return { providerId, query: text, entries, officialUrl: provider.catalogUrl };
     }
