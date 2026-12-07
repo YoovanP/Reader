@@ -146,14 +146,14 @@ describe('createTTS', () => {
     expect(tts.getState()).toBe('paused');
     expect(tts.isPaused()).toBe(true);
 
-    createdAt[0].onpause();
+    createdAt[0].onpause?.();
     expect(tts.getState()).toBe('paused');
 
     expect(tts.toggle()).toBe(true);
     expect(synthesis.resume).toHaveBeenCalledTimes(1);
     expect(tts.getState()).toBe('playing');
 
-    createdAt[0].onresume();
+    createdAt[0].onresume?.();
     expect(tts.getState()).toBe('playing');
     // Pause/resume never re-speak the same paragraph.
     expect(synthesis.speak).toHaveBeenCalledTimes(1);
@@ -218,7 +218,7 @@ describe('createTTS', () => {
     tts.stop();
     tts.setVoice(null);
     tts.play();
-    expect(createdAt[1].voice).toBeNull();
+    expect(createdAt[1].voice).toBe(LOCAL_VOICES[0]);
   });
 
   it('stops speech, clears tts-active and drops stale end/error events', () => {
@@ -287,25 +287,80 @@ describe('createTTS', () => {
     expect(container.querySelectorAll('.tts-active')).toHaveLength(0);
   });
 
-  it('skips stale boundary events from a replaced session', () => {
+  it('ignores a stale event from a superseded utterance in the same session', () => {
     const { container } = makeContainer(TWO_CHAPTERS.first);
     const tts = makeTTS();
     tts.play(container);
     const first = createdAt[0];
-    first.onboundary({ charIndex: 5 });
-    tts.stop();
-    first.onboundary({ charIndex: 10 });
-    first.onpause();
+    first.onerror({ error: 'synthesis-failed' });
+    expect(createdAt[1].text).toBe('Second paragraph.');
+    first.onend();
+    expect(tts.getIndex()).toBe(1);
+    expect(synthesis.speak).toHaveBeenCalledTimes(2);
+  });
+
+  it('reads nested paragraphs once while preserving the outer list text', () => {
+    const { container } = makeContainer(
+      '<blockquote><p>Quote</p></blockquote><ul><li>Outer<ul><li>Inner</li></ul>After</li></ul>',
+    );
+    const tts = makeTTS();
+    tts.play(container);
+    for (let index = 0; index < 4; index += 1) createdAt[index].onend();
+    expect(createdAt.map(({ text }) => text)).toEqual(['Quote', 'Outer', 'Inner', 'After']);
+    expect(tts.getState()).toBe('ended');
+  });
+
+  it('requires an explicit local voice before speaking', () => {
+    synthesis = createSynthesis([LOCAL_VOICES[2]]);
+    const { container } = makeContainer(TWO_CHAPTERS.first);
+    const tts = makeTTS();
+    expect(tts.play(container)).toBe(false);
+    expect(synthesis.speak).not.toHaveBeenCalled();
+    expect(states.at(-1).unavailable).toBe(true);
+  });
+
+  it('stops a stalled utterance and releases its highlight', () => {
+    const { container } = makeContainer(TWO_CHAPTERS.first);
+    const tts = makeTTS();
+    tts.play(container);
+    expect(tts.getState()).toBe('playing');
+
+    vi.advanceTimersByTime(30_000);
+    expect(tts.getState()).toBe('idle');
+    expect(states.at(-1).unavailable).toBe(true);
+    expect(synthesis.cancel).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('.tts-active')).toBeNull();
+  });
+
+  it('suspends the watchdog on pause and resumes the same paragraph on play', () => {
+    const { container } = makeContainer(TWO_CHAPTERS.first);
+    const tts = makeTTS();
+    tts.play(container);
+    tts.pause();
+    vi.advanceTimersByTime(60_000);
+    expect(tts.getState()).toBe('paused');
+    expect(tts.play(container)).toBe(true);
+    expect(synthesis.speak).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(30_000);
     expect(tts.getState()).toBe('idle');
   });
 
-  it('treats interrupted and canceled error events as silent stops', () => {
+  it('bubbles playback state to the reader shell', () => {
+    const { container, dom } = makeContainer(TWO_CHAPTERS.first);
+    const events = [];
+    dom.window.document.addEventListener('readrot:tts-state', (event) => events.push(event.detail));
+    const tts = makeTTS();
+    tts.play(container);
+    expect(events.at(-1)).toMatchObject({ state: 'playing', index: 0, total: 3 });
+  });
+
+  it('returns to idle when the speech engine cancels an active utterance', () => {
     const { container } = makeContainer(TWO_CHAPTERS.first);
     const tts = makeTTS();
     tts.play(container);
     createdAt[0].onerror({ error: 'canceled' });
     expect(synthesis.speak).toHaveBeenCalledTimes(1);
-    expect(tts.getState()).toBe('playing');
+    expect(tts.getState()).toBe('idle');
   });
 
   it('advances past a paragraph whose utterance errors', () => {
@@ -332,7 +387,7 @@ describe('createTTS', () => {
     expect(states.at(-1).unavailable).toBe(true);
   });
 
-  it('destroy() stops speech, detaches listeners and makes the controller inert', () => {
+  it('destroy() stops speech and makes the controller inert', () => {
     const { container } = makeContainer(TWO_CHAPTERS.first);
     const tts = makeTTS();
     tts.play(container);
