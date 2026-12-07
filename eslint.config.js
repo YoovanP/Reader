@@ -60,7 +60,8 @@ export default [
   },
   {
     // The URL normalization policy detects explicit control characters.
-    files: ['src/utils/html.js'],
+    // src/ai/slopify.js applies the same link policy to AI reader markup.
+    files: ['src/utils/html.js', 'src/ai/slopify.js'],
     rules: { 'no-control-regex': 'off' },
   },
   {
