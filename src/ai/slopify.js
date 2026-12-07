@@ -1,3 +1,5 @@
+import { escapeHTML, sanitizeHTML } from '../utils/html.js';
+
 /**
  * Streamed "slopify" chapter rewrite for Gemini, OpenAI and OpenRouter.
  *
@@ -784,7 +786,7 @@ export async function streamSlopify({
  * not return a string yields plain escaped text instead of HTML.
  */
 export function toReaderMarkup(output, { dompurify } = {}) {
-  const plain = `<p>${escapeReaderText(output)}</p>`;
+  const plain = `<p>${escapeHTML(output)}</p>`;
   const purify =
     dompurify || (typeof globalThis !== 'undefined' ? globalThis.DOMPurify : undefined);
   const dom = typeof globalThis !== 'undefined' ? globalThis.document : undefined;
@@ -820,40 +822,10 @@ export function toReaderMarkup(output, { dompurify } = {}) {
     }
     // Idempotence check: output that the sanitizer would change again is not trusted.
     if (purify.sanitize(clean, { ...config }) !== clean) return plain;
-    for (const anchor of template.content.querySelectorAll('a')) {
-      const href = anchor.getAttribute('href');
-      if (href && !isSafeLink(href)) anchor.removeAttribute('href');
-      anchor.removeAttribute('target');
-      anchor.removeAttribute('rel');
-    }
-    const serialized = template.innerHTML;
-    if (/javascript:|data:text\/html|<script|<style|<iframe|<object|<embed/i.test(serialized)) {
-      return plain;
-    }
-    return serialized;
+    return sanitizeHTML(clean, { allowBlobImages: false, allowDataImages: false });
   } catch {
     return plain;
   }
-}
-
-function escapeReaderText(value) {
-  return String(value ?? '')
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;');
-}
-
-// Control characters inside a URL mask its real scheme; the URL policy helper
-// in src/utils/html.js strips the same ranges.
-const CONTROL_AND_SPACE = /[\u0000-\u0020\u007f-\u009f]/g;
-
-function isSafeLink(href) {
-  const compact = String(href).replace(CONTROL_AND_SPACE, '');
-  const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(compact)?.[1]?.toLowerCase();
-  if (!scheme) return !compact.startsWith('//') && !compact.startsWith('\\\\');
-  return scheme === 'https' || scheme === 'http' || scheme === 'mailto';
 }
 
 export const SLOPIFY_ERROR_MESSAGES = ERROR_MESSAGES;
