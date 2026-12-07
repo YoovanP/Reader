@@ -1,3 +1,13 @@
+import {
+  BLOCKED_OPEN_TIMEOUT_MS,
+  LibraryOpenError,
+  isValidLibraryId,
+  requestResult,
+  transactionDone,
+} from './library.js';
+
+export { BLOCKED_OPEN_TIMEOUT_MS, LibraryDB, LibraryOpenError } from './library.js';
+
 export const STORAGE_KEYS = Object.freeze({
   settings: 'readrot-settings',
   reader: 'readrot-reader-state',
@@ -76,6 +86,9 @@ function createDefaultAppState() {
     resources: [],
   };
 }
+
+/** Saved `readrot-reader-state` shape (v2). */
+export const READER_STATE_VERSION = 2;
 
 export const AppState = createDefaultAppState();
 
@@ -181,16 +194,28 @@ function normalizeBookScrolls(value) {
   return normalized;
 }
 
-export function safeParseStoredJson(rawValue, fallback = {}) {
+/**
+ * Parses a JSON object, dropping forbidden keys such as `__proto__` at every
+ * nesting level so untrusted input cannot reach Object.prototype.
+ */
+export function parseSafeJson(rawValue, fallback = {}) {
   if (typeof rawValue !== 'string' || !rawValue.trim()) {
     return fallback;
   }
 
+  let parsed;
   try {
-    return JSON.parse(rawValue);
+    parsed = JSON.parse(rawValue, (key, value) => (
+      key === '__proto__' || key === 'constructor' || key === 'prototype' ? undefined : value
+    ));
   } catch (_error) {
     return fallback;
   }
+  return parsed;
+}
+
+export function safeParseStoredJson(rawValue, fallback = {}) {
+  return parseSafeJson(rawValue, fallback);
 }
 
 export function normalizeSettings(value) {
@@ -328,14 +353,18 @@ export function saveSettings() {
   return saved;
 }
 
-export function saveReaderState() {
-  const currentBookId = getActiveBookId();
-  return writeStoredJson(STORAGE_KEYS.reader, {
-    version: 2,
+/** Current `readrot-reader-state` payload without writing it. */
+export function getReaderStateSnapshot() {
+  return {
+    version: READER_STATE_VERSION,
     currentChapter: nonNegativeInteger(AppState.currentChapter),
-    currentBookId,
+    currentBookId: getActiveBookId(),
     scrollTopByBook: normalizeBookScrolls(AppState.progress.scrollTopByBook),
-  });
+  };
+}
+
+export function saveReaderState() {
+  return writeStoredJson(STORAGE_KEYS.reader, getReaderStateSnapshot());
 }
 
 export function saveRsvpState() {
@@ -441,3 +470,186 @@ export function applySettingsToDOM() {
   root.style.setProperty('--bold-weight', AppState.settings.boldWeight);
   root.style.setProperty('--bionic-weight', AppState.settings.bionicWeight);
 }
+
+// ── File handle store ────────────────────────────────────────────────────────
+
+/**
+ * `readrot-fh` v1 matches the shipped schema exactly: the `handles` store has
+ * no key path, so file IDs are out-of-line keys and the values are raw
+ * `FileSystemFileHandle` objects that the browser structured-clones itself.
+ * Handles are device-local and never part of a backup.
+ */
+export const FH_DB_NAME = 'readrot-fh';
+export const FH_DB_VERSION = 1;
+export const FH_STORE = 'handles';
+
+const fhConnections = new Map();
+let fhPendingOpen = null;
+
+function openHandleRequest() {
+  const databaseFactory = globalThis.indexedDB;
+  if (!databaseFactory || typeof databaseFactory.open !== 'function') {
+    throw new LibraryOpenError('IndexedDB is not available in this browser.', 'indexeddb-unavailable');
+  }
+  return databaseFactory.open(FH_DB_NAME, FH_DB_VERSION);
+}
+
+function fhOpen() {
+  const existing = fhConnections.get(FH_DB_NAME);
+  if (existing) {
+    return Promise.resolve(existing);
+  }
+  if (fhPendingOpen) {
+    return fhPendingOpen;
+  }
+
+  fhPendingOpen = new Promise((resolve, reject) => {
+    let request;
+    let settled = false;
+    let blockedTimer = null;
+
+    const finish = (callback, value) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(blockedTimer);
+      fhPendingOpen = null;
+      callback(value);
+    };
+
+    try {
+      request = openHandleRequest();
+    } catch (error) {
+      finish(reject, error instanceof LibraryOpenError ? error : new LibraryOpenError(
+        'Could not open the file handle database.',
+        'open-failed',
+        error,
+      ));
+      return;
+    }
+
+    request.onupgradeneeded = (event) => {
+      const database = request.result;
+      if (event.oldVersion < 1 && !database.objectStoreNames.contains(FH_STORE)) {
+        database.createObjectStore(FH_STORE);
+      }
+    };
+
+    request.onblocked = () => {
+      if (settled || blockedTimer) {
+        return;
+      }
+      blockedTimer = setTimeout(() => {
+        finish(reject, new LibraryOpenError(
+          'Close other ReadRot tabs to open the file handle store, then try again.',
+          'blocked',
+        ));
+      }, BLOCKED_OPEN_TIMEOUT_MS);
+    };
+
+    request.onsuccess = () => {
+      const database = request.result;
+      if (settled) {
+        database.close();
+        return;
+      }
+      database.onversionchange = () => {
+        fhConnections.delete(FH_DB_NAME);
+        database.close();
+      };
+      database.onclose = () => {
+        if (fhConnections.get(FH_DB_NAME) === database) {
+          fhConnections.delete(FH_DB_NAME);
+        }
+      };
+      fhConnections.set(FH_DB_NAME, database);
+      finish(resolve, database);
+    };
+
+    request.onerror = () => {
+      const error = request.error || new Error('The file handle database could not be opened.');
+      const code = error?.name === 'VersionError' ? 'incompatible-version' : 'open-failed';
+      finish(reject, new LibraryOpenError(
+        code === 'incompatible-version'
+          ? 'The file handle store was created by a newer version of ReadRot.'
+          : 'The file handle store could not be opened.',
+        code,
+        error,
+      ));
+    };
+  });
+
+  return fhPendingOpen;
+}
+
+function validHandleKey(value) {
+  return (typeof value === 'string' && value.trim().length > 0 && value.length <= 1000)
+    || isValidLibraryId(value);
+}
+
+function validHandle(value) {
+  return value !== null
+    && typeof value === 'object'
+    && typeof value.kind === 'string'
+    && typeof value.getFile === 'function';
+}
+
+export const FileHandleDB = Object.freeze({
+  open() {
+    return fhOpen();
+  },
+  async getHandle(fileId) {
+    if (!validHandleKey(fileId)) {
+      return null;
+    }
+    const database = await fhOpen();
+    const transaction = database.transaction(FH_STORE, 'readonly');
+    const done = transactionDone(transaction);
+    const handle = await requestResult(transaction.objectStore(FH_STORE).get(fileId));
+    await done;
+    return handle || null;
+  },
+  async saveHandle(fileId, handle) {
+    if (!validHandleKey(fileId)) {
+      throw new TypeError('saveHandle requires a non-empty file id.');
+    }
+    if (!validHandle(handle)) {
+      // Rejecting a non-cloneable value later would abort silently; detect it
+      // up front so callers know the handle was not stored.
+      throw new TypeError('saveHandle requires a FileSystemFileHandle.');
+    }
+    const database = await fhOpen();
+    const transaction = database.transaction(FH_STORE, 'readwrite');
+    const done = transactionDone(transaction);
+    transaction.objectStore(FH_STORE).put(handle, fileId);
+    await done;
+    return true;
+  },
+  async deleteHandle(fileId) {
+    if (!validHandleKey(fileId)) {
+      return false;
+    }
+    const database = await fhOpen();
+    const transaction = database.transaction(FH_STORE, 'readwrite');
+    const done = transactionDone(transaction);
+    transaction.objectStore(FH_STORE).delete(fileId);
+    await done;
+    return true;
+  },
+  close() {
+    const connection = fhConnections.get(FH_DB_NAME);
+    fhConnections.delete(FH_DB_NAME);
+    try {
+      connection?.close();
+    } catch (_error) {
+      // Already closed.
+    }
+    return !!connection;
+  },
+});
+
+// ── Backup entry points ──────────────────────────────────────────────────────
+// Re-exported here so `storage.js` is the single public entry point.
+
+export { exportBackup, importBackup, BACKUP_SCHEMA_VERSION } from './backup.js';
