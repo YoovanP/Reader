@@ -182,7 +182,7 @@ describe('createTTS', () => {
     tts.play(container);
     expect(createdAt[0].rate).toBe(1.25);
     tts.setRate(1.75);
-    expect(createdAt[0].rate).toBe(1.75);
+    expect(createdAt[0].rate).toBe(1.25);
     createdAt[0].onend();
     expect(createdAt[1].rate).toBe(1.75);
   });
@@ -271,6 +271,39 @@ describe('createTTS', () => {
     expect(synthesis.speak).toHaveBeenCalledTimes(2);
     expect(tts.getIndex()).toBe(0);
     dom.window.close();
+  });
+
+  it('starts the new chapter after replacing a paused chapter in the same container', () => {
+    const { container } = makeContainer(TWO_CHAPTERS.first);
+    const tts = makeTTS();
+    tts.play(container);
+    tts.pause();
+    const previous = createdAt[0];
+    container.innerHTML = TWO_CHAPTERS.second;
+
+    expect(tts.play(container)).toBe(true);
+    expect(createdAt[1].text).toBe('New chapter one.');
+    expect(synthesis.cancel).toHaveBeenCalledTimes(1);
+    previous.onend();
+    expect(tts.getIndex()).toBe(0);
+    expect(synthesis.speak).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the submitted speech rate and its watchdog through a pause', () => {
+    const words = Array(100).fill('word').join(' ');
+    const { container } = makeContainer('<p>' + words + '</p><p>Next paragraph.</p>');
+    const tts = makeTTS({ rate: 0.75 });
+    tts.play(container);
+    tts.pause();
+    tts.setRate(2);
+    tts.resume();
+
+    vi.advanceTimersByTime(60_000);
+    expect(tts.getState()).toBe('playing');
+    expect(createdAt[0].rate).toBe(0.75);
+
+    createdAt[0].onend();
+    expect(createdAt[1].rate).toBe(2);
   });
 
   it('stops instead of speaking when the container content is replaced without play()', () => {

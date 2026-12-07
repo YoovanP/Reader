@@ -137,10 +137,14 @@ export function createTTS({
     clearWatchdog();
     if (state !== 'playing' || activeUtterance !== utterance) return;
     const words = utterance.text.split(' ').length;
-    const duration = Math.max(30_000, (words * 1_200) / rate);
+    const duration = Math.max(30_000, (words * 1_200) / utterance.rate);
     watchdog = setTimeout(() => {
       if (activeUtterance === utterance) speechUnavailable();
     }, duration);
+  }
+
+  function isMounted(paragraph) {
+    return paragraph?.isConnected && container?.contains(paragraph);
   }
 
   function speakParagraph() {
@@ -151,7 +155,7 @@ export function createTTS({
       emit();
       return;
     }
-    if (!entry.paragraph.isConnected || !container.contains(entry.paragraph)) {
+    if (!isMounted(entry.paragraph)) {
       stop();
       return;
     }
@@ -194,7 +198,9 @@ export function createTTS({
 
   function play(target = container) {
     if (destroyed) return false;
-    if (target === container && state === 'paused') return resume();
+    if (target === container && state === 'paused' && isMounted(queue[index]?.paragraph)) {
+      return resume();
+    }
 
     resetPlayback();
     container = target;
@@ -226,6 +232,10 @@ export function createTTS({
 
   function resume() {
     if (destroyed || state !== 'paused') return false;
+    if (queue[index] && !isMounted(queue[index].paragraph)) {
+      stop();
+      return false;
+    }
     state = 'playing';
     synthesis.resume?.();
     if (activeUtterance) armWatchdog(activeUtterance);
@@ -247,10 +257,6 @@ export function createTTS({
   function setRate(nextRate) {
     if (destroyed) return rate;
     rate = clampRate(nextRate, rate);
-    if (activeUtterance) {
-      activeUtterance.rate = rate;
-      armWatchdog(activeUtterance);
-    }
     emit();
     return rate;
   }
