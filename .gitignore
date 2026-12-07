@@ -1,0 +1,24 @@
+# Dependencies
+node_modules/
+
+# Local npm cache that may be created inside the repo
+.npm-cache/
+
+# Build, test, and tool caches
+coverage/
+playwright-report/
+test-results/
+blob-report/
+.vitest/
+.eslintcache
+*.tsbuildinfo
+
+# Logs
+*.log
+npm-debug.log*
+
+# Editor and OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

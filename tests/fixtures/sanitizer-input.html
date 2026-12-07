@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Sanitizer fixture</title>
+  </head>
+  <body>
+    <h1>The Quiet Shelf</h1>
+    <p>Readable <strong>text</strong> survives import.</p>
+    <p style="color: tomato">Inline styles should be removed.</p>
+    <iframe title="Embedded fixture" src="about:blank"></iframe>
+    <script type="application/json">
+      { "fixture": "inert data" }
+    </script>
+    <p><a href="#last-paragraph">Jump to the final paragraph</a></p>
+    <p id="last-paragraph">The last page was still waiting.</p>
+  </body>
+</html>
