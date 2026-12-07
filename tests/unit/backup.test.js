@@ -2,15 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   AppState,
-  BACKUP_SCHEMA_VERSION,
   DEFAULT_SETTINGS,
   FH_DB_NAME,
   FH_STORE,
   FileHandleDB,
   LibraryDB,
   STORAGE_KEYS,
-  exportBackup,
-  importBackup,
   initStorage,
 } from '../../src/utils/storage.js';
 import {
@@ -31,9 +28,10 @@ import {
   putLibraryItem,
 } from '../../src/utils/library.js';
 import {
+  BACKUP_SCHEMA_VERSION,
   BackupError,
-  exportBackup as exportBackupDirect,
-  importBackup as importBackupDirect,
+  exportBackup,
+  importBackup,
   isCanonicalBase64,
   parseBackup,
 } from '../../src/utils/backup.js';
@@ -159,9 +157,11 @@ class ObjectStore {
       keyPath: definition.keyPath,
       unique: definition.unique,
       getAll(query) {
-        return store.request(() => [...store.data.values()]
-          .filter((value) => (query === undefined ? true : value?.[definition.keyPath] === query))
-          .map(clone));
+        return store.request(() =>
+          [...store.data.values()]
+            .filter((value) => (query === undefined ? true : value?.[definition.keyPath] === query))
+            .map(clone),
+        );
       },
     };
   }
@@ -176,14 +176,16 @@ class ObjectStore {
 
   assertWritable() {
     const transaction = this.database.transactionLookup();
-    if (transaction?.mode === 'readonly') domError('ReadOnlyError', 'The transaction is read-only.');
+    if (transaction?.mode === 'readonly')
+      domError('ReadOnlyError', 'The transaction is read-only.');
   }
 
   put(value, key) {
     this.assertWritable();
     return this.request(() => {
       const primaryKey = this.keyPath === null ? key : value?.[this.keyPath];
-      if (primaryKey === undefined || primaryKey === null) domError('DataError', 'The key could not be derived.');
+      if (primaryKey === undefined || primaryKey === null)
+        domError('DataError', 'The key could not be derived.');
       this.data.set(primaryKey, clone(value));
       return primaryKey;
     });
@@ -224,7 +226,7 @@ class ObjectStore {
 }
 
 class Transaction {
-  constructor(database, storeNames, mode, rollback = (() => undefined)) {
+  constructor(database, storeNames, mode, rollback = () => undefined) {
     this.database = database;
     this.storeNames = storeNames;
     this.mode = mode;
@@ -245,7 +247,8 @@ class Transaction {
   }
 
   objectStore(name) {
-    if (!this.storeNames.includes(name)) domError('NotFoundError', `${name} is not part of this transaction.`);
+    if (!this.storeNames.includes(name))
+      domError('NotFoundError', `${name} is not part of this transaction.`);
     return this.database.stores[name];
   }
 
@@ -403,7 +406,10 @@ class FakeIndexedDB {
     const state = this.state(name);
     const target = version ?? state.version;
     if (target < state.version) {
-      request.error = domError('VersionError', 'The requested version is lower than the existing version.');
+      request.error = domError(
+        'VersionError',
+        'The requested version is lower than the existing version.',
+      );
       later(() => request.onerror?.());
       return;
     }
@@ -451,12 +457,14 @@ class FakeIndexedDB {
   runUpgrade(name, state, target, request) {
     const oldVersion = state.version;
     // Work on copies so a failed upgrade leaves the stored data untouched.
-    const draft = new Map([...state.stores.entries()].map(([key, store]) => {
-      const copy = new ObjectStore(store.name, null, { keyPath: store.keyPath });
-      copy.data = new Map(store.data);
-      copy.indexes = { ...store.indexes };
-      return [key, copy];
-    }));
+    const draft = new Map(
+      [...state.stores.entries()].map(([key, store]) => {
+        const copy = new ObjectStore(store.name, null, { keyPath: store.keyPath });
+        copy.data = new Map(store.data);
+        copy.indexes = { ...store.indexes };
+        return [key, copy];
+      }),
+    );
 
     const database = new Database(name, target, {});
     for (const [key, store] of draft) {
@@ -469,7 +477,8 @@ class FakeIndexedDB {
       for (const [key, data] of snapshot) draft.get(key).data = new Map(data);
     });
     transaction.objectStore = (storeName) => {
-      if (!database.stores[storeName]) domError('NotFoundError', `No object store named ${storeName}.`);
+      if (!database.stores[storeName])
+        domError('NotFoundError', `No object store named ${storeName}.`);
       return database.stores[storeName];
     };
     database.openTransaction = transaction;
@@ -634,7 +643,9 @@ const V2_METADATA = {
 const V2_PAYLOAD = { id: 'paste::1000::abc', textContent: 'hello' };
 
 async function createV1Database() {
-  const v1 = await openRaw(LIBRARY_DB_NAME, 1, (db) => db.createObjectStore('items', { keyPath: 'id' }));
+  const v1 = await openRaw(LIBRARY_DB_NAME, 1, (db) =>
+    db.createObjectStore('items', { keyPath: 'id' }),
+  );
   await writeStores(v1, ['items'], (tx) => tx.objectStore('items').put(SHIPPED_FILE));
   v1.close();
 }
@@ -642,7 +653,9 @@ async function createV1Database() {
 async function createV2Database() {
   const v2 = await openRaw(LIBRARY_DB_NAME, 2, (db) => {
     db.createObjectStore('items', { keyPath: 'id' });
-    db.createObjectStore('metadata', { keyPath: 'id' }).createIndex('lastReadAt', 'lastReadAt', { unique: false });
+    db.createObjectStore('metadata', { keyPath: 'id' }).createIndex('lastReadAt', 'lastReadAt', {
+      unique: false,
+    });
   });
   await writeStores(v2, ['items', 'metadata'], (tx) => {
     tx.objectStore('items').put(V2_PAYLOAD);
@@ -667,9 +680,15 @@ describe('readrot-library v3 schema', () => {
     );
     expect(database.stores[LIBRARY_CONTENT_STORE].keyPath).toBe('id');
     expect(database.stores[LIBRARY_METADATA_STORE].keyPath).toBe('id');
-    expect(database.stores[LIBRARY_METADATA_STORE].indexes.lastReadAt).toEqual({ keyPath: 'lastReadAt', unique: false });
+    expect(database.stores[LIBRARY_METADATA_STORE].indexes.lastReadAt).toEqual({
+      keyPath: 'lastReadAt',
+      unique: false,
+    });
     expect(database.stores[LIBRARY_HIGHLIGHTS_STORE].keyPath).toBe('id');
-    expect(database.stores[LIBRARY_HIGHLIGHTS_STORE].indexes.bookId).toEqual({ keyPath: 'bookId', unique: false });
+    expect(database.stores[LIBRARY_HIGHLIGHTS_STORE].indexes.bookId).toEqual({
+      keyPath: 'bookId',
+      unique: false,
+    });
     expect(fake.deleted).toEqual([]);
   });
 
@@ -693,10 +712,17 @@ describe('readrot-library v3 schema', () => {
       rsvpIndex: 90,
       lastReadAt: 500,
     });
-    expect(database.stores.items.data.get(SHIPPED_FILE.id).chapters).toEqual(['heavy cached chapters']);
+    expect(database.stores.items.data.get(SHIPPED_FILE.id).chapters).toEqual([
+      'heavy cached chapters',
+    ]);
 
     const book = await getLibraryItem(SHIPPED_FILE.id);
-    expect(book).toMatchObject({ title: 'Shipped Book', chapter: 4, scrollTop: 320, rsvpIndex: 90 });
+    expect(book).toMatchObject({
+      title: 'Shipped Book',
+      chapter: 4,
+      scrollTop: 320,
+      rsvpIndex: 90,
+    });
     expect(await book.blob.text()).toBe('shipped bytes');
   });
 
@@ -715,10 +741,13 @@ describe('readrot-library v3 schema', () => {
     await createV1Database();
 
     const original = ObjectStore.prototype.put;
-    const spy = vi.spyOn(ObjectStore.prototype, 'put').mockImplementation(function patched(value, key) {
-      if (this.name === LIBRARY_METADATA_STORE) throw domError('UnknownError', 'simulated backfill failure');
-      return original.call(this, value, key);
-    });
+    const spy = vi
+      .spyOn(ObjectStore.prototype, 'put')
+      .mockImplementation(function patched(value, key) {
+        if (this.name === LIBRARY_METADATA_STORE)
+          throw domError('UnknownError', 'simulated backfill failure');
+        return original.call(this, value, key);
+      });
     await expect(LibraryDB.open()).rejects.toMatchObject({ code: 'upgrade-failed' });
     spy.mockRestore();
     expect(fake.deleted).toEqual([]);
@@ -731,7 +760,9 @@ describe('readrot-library v3 schema', () => {
   });
 
   it('rejects a newer incompatible version without deleting the database', async () => {
-    const newer = await openRaw(LIBRARY_DB_NAME, 4, (db) => db.createObjectStore('items', { keyPath: 'id' }));
+    const newer = await openRaw(LIBRARY_DB_NAME, 4, (db) =>
+      db.createObjectStore('items', { keyPath: 'id' }),
+    );
     newer.close();
 
     await expect(LibraryDB.open()).rejects.toMatchObject({ code: 'incompatible-version' });
@@ -740,7 +771,9 @@ describe('readrot-library v3 schema', () => {
   });
 
   it('surfaces a blocked upgrade without deleting data, then recovers', async () => {
-    const older = await openRaw(LIBRARY_DB_NAME, 1, (db) => db.createObjectStore('items', { keyPath: 'id' }));
+    const older = await openRaw(LIBRARY_DB_NAME, 1, (db) =>
+      db.createObjectStore('items', { keyPath: 'id' }),
+    );
     await writeStores(older, ['items'], (tx) => tx.objectStore('items').put(SHIPPED_FILE));
     fake.releaseOnVersionChange = false;
 
@@ -762,7 +795,9 @@ describe('readrot-library v3 schema', () => {
     await LibraryDB.open();
     expect(LibraryDB.isOpen()).toBe(true);
 
-    const [connection] = [...fake.connections].filter((database) => database.name === LIBRARY_DB_NAME);
+    const [connection] = [...fake.connections].filter(
+      (database) => database.name === LIBRARY_DB_NAME,
+    );
     connection.onversionchange?.({ oldVersion: 3, newVersion: 4 });
 
     expect(connection.closed).toBe(true);
@@ -775,7 +810,12 @@ describe('readrot-library v3 schema', () => {
 describe('highlights', () => {
   it('stores highlights per book and deletes them with the book', async () => {
     const bookId = makeFileId({ name: 'Novel.epub', size: 10, lastModified: 20 });
-    await putLibraryItem({ id: bookId, kind: 'file', title: 'Novel', blob: new File(['x'], 'Novel.epub') });
+    await putLibraryItem({
+      id: bookId,
+      kind: 'file',
+      title: 'Novel',
+      blob: new File(['x'], 'Novel.epub'),
+    });
 
     const first = await putHighlight({
       id: makeHighlightId(1000, 0.5),
@@ -787,7 +827,14 @@ describe('highlights', () => {
       prefix: 'say ',
       createdAt: 1000,
     });
-    await putHighlight({ bookId, chapterIndex: 0, startOffset: 0, endOffset: 2, quote: 'Hi', createdAt: 900 });
+    await putHighlight({
+      bookId,
+      chapterIndex: 0,
+      startOffset: 0,
+      endOffset: 2,
+      quote: 'Hi',
+      createdAt: 900,
+    });
 
     const highlights = await getHighlights(bookId);
     expect(highlights.map((record) => record.chapterIndex)).toEqual([0, 1]);
@@ -799,9 +846,15 @@ describe('highlights', () => {
   });
 
   it('rejects highlights for unknown books and clears highlights with the library', async () => {
-    await expect(putHighlight({
-      bookId: 'paste::1::a', chapterIndex: 0, startOffset: 0, endOffset: 1, quote: 'x',
-    })).rejects.toThrow(TypeError);
+    await expect(
+      putHighlight({
+        bookId: 'paste::1::a',
+        chapterIndex: 0,
+        startOffset: 0,
+        endOffset: 1,
+        quote: 'x',
+      }),
+    ).rejects.toThrow(TypeError);
 
     const bookId = makePasteId(5, 0.25);
     await putLibraryItem({ id: bookId, kind: 'paste', title: 'Note', textContent: 'text' });
@@ -843,14 +896,27 @@ const PASTE_TEXT = 'Unicode \u2713 paste with "quotes" and \n newlines \u2014 <b
 const FILE_BYTES = new Uint8Array([0, 1, 2, 250, 255, 10, 13, 65, 66, 67, 68, 69]);
 
 async function seedFullState() {
-  const fileId = makeFileId({ name: 'Book One.epub', size: FILE_BYTES.length, lastModified: 1_700_000 });
+  const fileId = makeFileId({
+    name: 'Book One.epub',
+    size: FILE_BYTES.length,
+    lastModified: 1_700_000,
+  });
   const pasteId = makePasteId(1_700_001_000, 0.125);
   globalThis.localStorage.setItem('readrot-key-openai', 'sk-device-secret');
-  globalThis.localStorage.setItem(STORAGE_KEYS.settings, JSON.stringify({ fontSize: 22, theme: 'light' }));
+  globalThis.localStorage.setItem(
+    STORAGE_KEYS.settings,
+    JSON.stringify({ fontSize: 22, theme: 'light' }),
+  );
   globalThis.localStorage.setItem(STORAGE_KEYS.rsvp, JSON.stringify({ wpm: 420, index: 7 }));
-  globalThis.localStorage.setItem(STORAGE_KEYS.reader, JSON.stringify({
-    version: 2, currentChapter: 3, currentBookId: fileId, scrollTopByBook: { [fileId]: { 3: 88 } },
-  }));
+  globalThis.localStorage.setItem(
+    STORAGE_KEYS.reader,
+    JSON.stringify({
+      version: 2,
+      currentChapter: 3,
+      currentBookId: fileId,
+      scrollTopByBook: { [fileId]: { 3: 88 } },
+    }),
+  );
   // Load the seeded values into the in-memory state the export reads.
   initStorage();
 
@@ -912,8 +978,6 @@ describe('backup export/import', () => {
 
     const json = await exportBackup();
     expect(typeof json).toBe('string');
-    expect(exportBackupDirect).toBe(exportBackup);
-    expect(importBackupDirect).toBe(importBackup);
     const backup = JSON.parse(json);
     expect(backup.schemaVersion).toBe(BACKUP_SCHEMA_VERSION);
     expect(backup.schemaVersion).toBe(1);
@@ -926,9 +990,17 @@ describe('backup export/import', () => {
     expect(json).not.toContain('handle');
 
     const fileBook = backup.books.find((book) => book.id === ids.fileId);
-    expect(fileBook.blob).toMatchObject({ mimeType: 'application/epub+zip', size: FILE_BYTES.length });
+    expect(fileBook.blob).toMatchObject({
+      mimeType: 'application/epub+zip',
+      size: FILE_BYTES.length,
+    });
     expect(isCanonicalBase64(fileBook.blob.data)).toBe(true);
-    expect(fileBook).toMatchObject({ kind: 'file', fileName: 'Book One.epub', title: 'Book One', chapter: 3 });
+    expect(fileBook).toMatchObject({
+      kind: 'file',
+      fileName: 'Book One.epub',
+      title: 'Book One',
+      chapter: 3,
+    });
     expect(backup.books.find((book) => book.id === ids.pasteId).payload).toBe(PASTE_TEXT);
 
     await clearLibraryItems();
@@ -938,8 +1010,9 @@ describe('backup export/import', () => {
 
     await expect(importBackup(json)).resolves.toBeUndefined();
 
-    expect((await getLibraryItems()).map((item) => item.id).sort())
-      .toEqual(before.map((item) => item.id).sort());
+    expect((await getLibraryItems()).map((item) => item.id).sort()).toEqual(
+      before.map((item) => item.id).sort(),
+    );
 
     const restoredFile = await getLibraryItem(ids.fileId);
     expect(restoredFile).toMatchObject({
@@ -968,8 +1041,9 @@ describe('backup export/import', () => {
     expect(AppState.rsvp.wpm).toBe(420);
     expect(AppState.currentChapter).toBe(3);
     expect(JSON.parse(globalThis.localStorage.getItem(STORAGE_KEYS.settings)).fontSize).toBe(22);
-    expect(JSON.parse(globalThis.localStorage.getItem(STORAGE_KEYS.reader)).scrollTopByBook)
-      .toEqual({ [ids.fileId]: { 3: 88 } });
+    expect(
+      JSON.parse(globalThis.localStorage.getItem(STORAGE_KEYS.reader)).scrollTopByBook,
+    ).toEqual({ [ids.fileId]: { 3: 88 } });
 
     // Device-local secrets and handles are neither exported nor touched.
     expect(globalThis.localStorage.getItem('readrot-key-openai')).toBe('sk-device-secret');
@@ -1026,7 +1100,9 @@ describe('backup import validation', () => {
     await expectRejected(JSON.stringify({ ...valid, handles: { a: 1 } }));
     await expectRejected(JSON.stringify({ ...valid, apiKeys: { openai: 'sk-x' } }));
     await expectRejected(JSON.stringify({ ...valid, books: [{ ...valid.books[0], handle: 'x' }] }));
-    await expectRejected(JSON.stringify({ ...valid, highlights: [{ ...valid.highlights[0], handle: 'x' }] }));
+    await expectRejected(
+      JSON.stringify({ ...valid, highlights: [{ ...valid.highlights[0], handle: 'x' }] }),
+    );
     // A JSON document-level `__proto__` key must be refused, not merged.
     await expectRejected(`{"__proto__":{"polluted":true},${JSON.stringify(valid).slice(1)}`);
     expect({}.polluted).toBeUndefined();
@@ -1040,18 +1116,42 @@ describe('backup import validation', () => {
     const pasteIndex = valid.books.findIndex((book) => book.kind === 'paste');
 
     const cases = [
-      (copy) => { copy.books[fileIndex].id = 'file::../../etc/passwd::1::0'; },
-      (copy) => { copy.books[fileIndex].fileName = '..\\..\\evil.epub'; },
-      (copy) => { copy.books[fileIndex].fileName = `bad${String.fromCharCode(7)}.epub`; },
-      (copy) => { copy.books[fileIndex].fileId = 'file::other::1::2'; },
-      (copy) => { copy.books[fileIndex].blob.size = 1; },
-      (copy) => { copy.books[fileIndex].blob.data = 'not base64!'; },
-      (copy) => { copy.books[fileIndex].blob.data = copy.books[fileIndex].blob.data.slice(0, 4); },
-      (copy) => { copy.books[fileIndex].blob.mimeType = 'text/plain<script>'; },
-      (copy) => { copy.books[fileIndex].blob = null; },
-      (copy) => { copy.books[pasteIndex].textLength = 3; },
-      (copy) => { delete copy.books[pasteIndex].payload; },
-      (copy) => { copy.books[pasteIndex].id = 'constructor'; },
+      (copy) => {
+        copy.books[fileIndex].id = 'file::../../etc/passwd::1::0';
+      },
+      (copy) => {
+        copy.books[fileIndex].fileName = '..\\..\\evil.epub';
+      },
+      (copy) => {
+        copy.books[fileIndex].fileName = `bad${String.fromCharCode(7)}.epub`;
+      },
+      (copy) => {
+        copy.books[fileIndex].fileId = 'file::other::1::2';
+      },
+      (copy) => {
+        copy.books[fileIndex].blob.size = 1;
+      },
+      (copy) => {
+        copy.books[fileIndex].blob.data = 'not base64!';
+      },
+      (copy) => {
+        copy.books[fileIndex].blob.data = copy.books[fileIndex].blob.data.slice(0, 4);
+      },
+      (copy) => {
+        copy.books[fileIndex].blob.mimeType = 'text/plain<script>';
+      },
+      (copy) => {
+        copy.books[fileIndex].blob = null;
+      },
+      (copy) => {
+        copy.books[pasteIndex].textLength = 3;
+      },
+      (copy) => {
+        delete copy.books[pasteIndex].payload;
+      },
+      (copy) => {
+        copy.books[pasteIndex].id = 'constructor';
+      },
     ];
     for (const mutate of cases) {
       const copy = structuredClone(valid);
@@ -1067,9 +1167,19 @@ describe('backup import validation', () => {
   it('rejects broken highlight anchors and dangling book references', async () => {
     // Highlight ids come from a fresh seed; build them here so the test does
     // not depend on the seed's id generator.
-    await putLibraryItem({ id: 'paste::77::a', kind: 'paste', title: 'Notes', textContent: 'anchor text here' });
+    await putLibraryItem({
+      id: 'paste::77::a',
+      kind: 'paste',
+      title: 'Notes',
+      textContent: 'anchor text here',
+    });
     await putHighlight({
-      id: 'hl-1-a', bookId: 'paste::77::a', chapterIndex: 0, startOffset: 0, endOffset: 6, quote: 'anchor',
+      id: 'hl-1-a',
+      bookId: 'paste::77::a',
+      chapterIndex: 0,
+      startOffset: 0,
+      endOffset: 6,
+      quote: 'anchor',
     });
     const valid = JSON.parse(await exportBackup());
     expect(valid.highlights).toHaveLength(1);
@@ -1078,12 +1188,36 @@ describe('backup import validation', () => {
       change(copy.highlights[0]);
       return JSON.stringify(copy);
     };
-    await expectRejected(mutate((h) => { h.bookId = 'file::not-in-backup::1::1'; }));
-    await expectRejected(mutate((h) => { h.endOffset = h.startOffset; }));
-    await expectRejected(mutate((h) => { h.startOffset = -1; }));
-    await expectRejected(mutate((h) => { h.chapterIndex = 1.5; }));
-    await expectRejected(mutate((h) => { h.quote = ''; }));
-    await expectRejected(mutate((h) => { h.extra = 'field'; }));
+    await expectRejected(
+      mutate((h) => {
+        h.bookId = 'file::not-in-backup::1::1';
+      }),
+    );
+    await expectRejected(
+      mutate((h) => {
+        h.endOffset = h.startOffset;
+      }),
+    );
+    await expectRejected(
+      mutate((h) => {
+        h.startOffset = -1;
+      }),
+    );
+    await expectRejected(
+      mutate((h) => {
+        h.chapterIndex = 1.5;
+      }),
+    );
+    await expectRejected(
+      mutate((h) => {
+        h.quote = '';
+      }),
+    );
+    await expectRejected(
+      mutate((h) => {
+        h.extra = 'field';
+      }),
+    );
     await expectRejected(JSON.stringify({ ...valid, settings: { fontSize: 18, apiKey: 'sk' } }));
     await expectRejected(JSON.stringify({ ...valid, readerState: { version: 3 } }));
   });
@@ -1107,10 +1241,13 @@ describe('backup import validation', () => {
     const json = await exportBackup();
 
     const original = ObjectStore.prototype.put;
-    const spy = vi.spyOn(ObjectStore.prototype, 'put').mockImplementation(function patched(value, key) {
-      if (this.name === LIBRARY_CONTENT_STORE) throw domError('QuotaExceededError', 'simulated quota failure');
-      return original.call(this, value, key);
-    });
+    const spy = vi
+      .spyOn(ObjectStore.prototype, 'put')
+      .mockImplementation(function patched(value, key) {
+        if (this.name === LIBRARY_CONTENT_STORE)
+          throw domError('QuotaExceededError', 'simulated quota failure');
+        return original.call(this, value, key);
+      });
     await expect(importBackup(json)).rejects.toThrow();
     spy.mockRestore();
 

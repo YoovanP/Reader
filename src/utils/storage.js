@@ -648,8 +648,3 @@ export const FileHandleDB = Object.freeze({
     return !!connection;
   },
 });
-
-// ── Backup entry points ──────────────────────────────────────────────────────
-// Re-exported here so `storage.js` is the single public entry point.
-
-export { exportBackup, importBackup, BACKUP_SCHEMA_VERSION } from './backup.js';
