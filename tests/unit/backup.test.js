@@ -1050,6 +1050,43 @@ describe('backup export/import', () => {
     expect((await FileHandleDB.getHandle(ids.fileId)).name).toBe('Book One.epub');
   });
 
+  it('preserves zero-byte files and metadata-only records with their original ids', async () => {
+    const emptyId = makeFileId({ name: 'Empty.txt', size: 0, lastModified: 123 });
+    const metadataId = makeFileId({ name: 'Saved.txt', size: 8, lastModified: 124 });
+    await putLibraryItem({
+      id: emptyId,
+      kind: 'file',
+      title: 'Empty',
+      fileName: 'Empty.txt',
+      mimeType: 'text/plain',
+      blob: new Blob([], { type: 'text/plain' }),
+    });
+    await putLibraryItem({
+      id: metadataId,
+      kind: 'file',
+      title: 'Saved',
+      fileName: 'Different.txt',
+      mimeType: 'text/plain',
+    });
+    await putHighlight({
+      id: makeHighlightId(1_700_004_000, 0.5),
+      bookId: metadataId,
+      chapterIndex: 0,
+      startOffset: 0,
+      endOffset: 4,
+      quote: 'Note',
+      createdAt: 1_700_004_000,
+    });
+
+    const json = await exportBackup();
+    await importBackup(json);
+    expect((await getLibraryItem(emptyId)).blob.size).toBe(0);
+    const saved = await getLibraryItem(metadataId);
+    expect(saved).toMatchObject({ id: metadataId, fileName: 'Saved.txt', size: 8 });
+    expect(saved.blob).toBeUndefined();
+    expect(await getHighlights(metadataId)).toHaveLength(1);
+  });
+
   it('exports a valid empty library', async () => {
     const backup = JSON.parse(await exportBackup());
     expect(backup.books).toEqual([]);

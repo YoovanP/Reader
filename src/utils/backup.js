@@ -18,7 +18,7 @@
  *   "rsvp": { "wpm": 300, "index": 0 },
  *   "books": [
  *     { "id", "kind": "file", "title", "fileName", "fileId", "mimeType", "format",
- *       "size", "lastModified", "blob": { "mimeType", "size", "data" },
+ *       "size", "lastModified", "blob"?: { "mimeType", "size", "data" },
  *       "chapter", "scrollTop", "rsvpIndex", "progressPercent"?, "lastReadAt" },
  *     { "id", "kind": "paste", "title", "textLength", "payload",
  *       "chapter", "scrollTop", "rsvpIndex", "progressPercent"?, "lastReadAt" }
@@ -84,28 +84,54 @@ export const BACKUP_LIMITS = Object.freeze({
 // Unsafe path characters and Windows-reserved characters. Control characters
 // are rejected separately by `hasControlCharacter` (no regex escapes needed).
 const SAFE_FILE_NAME = /^[^<>:"/\\|?*]+$/;
-const MIME_TYPE = /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+(?:\s*;\s*[a-z0-9!#$&^_.+-]+=[a-z0-9!#$&^_.+-]+)*$/i;
+const MIME_TYPE =
+  /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+(?:\s*;\s*[a-z0-9!#$&^_.+-]+=[a-z0-9!#$&^_.+-]+)*$/i;
 const FORMAT_LABEL = /^[A-Za-z0-9+-.]+$/;
 const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 const FILE_ID_SUFFIX = /^file::([\s\S]+)::(\d+)::(\d+)$/;
 const GENERIC_MIME_TYPE = 'application/octet-stream';
 
 const BOOK_FIELDS = [
-  'id', 'kind', 'title', 'fileName', 'fileId', 'mimeType', 'format', 'size', 'lastModified', 'blob',
-  'textLength', 'payload', 'chapter', 'scrollTop', 'rsvpIndex', 'progressPercent', 'lastReadAt',
+  'id',
+  'kind',
+  'title',
+  'fileName',
+  'fileId',
+  'mimeType',
+  'format',
+  'size',
+  'lastModified',
+  'blob',
+  'textLength',
+  'payload',
+  'chapter',
+  'scrollTop',
+  'rsvpIndex',
+  'progressPercent',
+  'lastReadAt',
 ];
 const HIGHLIGHT_FIELDS = [
-  'id', 'bookId', 'chapterIndex', 'chapterHref', 'startOffset', 'endOffset', 'quote', 'prefix',
-  'suffix', 'createdAt',
+  'id',
+  'bookId',
+  'chapterIndex',
+  'chapterHref',
+  'startOffset',
+  'endOffset',
+  'quote',
+  'prefix',
+  'suffix',
+  'createdAt',
 ];
 
 // ── Primitive checks ─────────────────────────────────────────────────────────
 
 function safeText(value, maxLength, { allowEmpty = false } = {}) {
-  return typeof value === 'string'
-    && value.length <= maxLength
-    && (allowEmpty || value.length > 0)
-    && !isForbiddenObjectKey(value);
+  return (
+    typeof value === 'string' &&
+    value.length <= maxLength &&
+    (allowEmpty || value.length > 0) &&
+    !isForbiddenObjectKey(value)
+  );
 }
 
 function hasControlCharacter(value) {
@@ -119,15 +145,19 @@ function hasControlCharacter(value) {
 }
 
 function safeFileName(value) {
-  return safeText(value, BACKUP_LIMITS.fileName)
-    && SAFE_FILE_NAME.test(value)
-    && !hasControlCharacter(value)
-    && value.trim() === value
-    && !/^\.+$/.test(value);
+  return (
+    safeText(value, BACKUP_LIMITS.fileName) &&
+    SAFE_FILE_NAME.test(value) &&
+    !hasControlCharacter(value) &&
+    value.trim() === value &&
+    !/^\.+$/.test(value)
+  );
 }
 
 function safeMimeType(value) {
-  return typeof value === 'string' && value.length <= BACKUP_LIMITS.fileName && MIME_TYPE.test(value);
+  return (
+    typeof value === 'string' && value.length <= BACKUP_LIMITS.fileName && MIME_TYPE.test(value)
+  );
 }
 
 function validTime(value) {
@@ -141,7 +171,10 @@ function validIndex(value) {
 function codec(name, codecEnvironment) {
   const fn = codecEnvironment?.[name];
   if (typeof fn !== 'function') {
-    throw new BackupError('Binary encoding is not available in this browser.', 'unsupported-environment');
+    throw new BackupError(
+      'Binary encoding is not available in this browser.',
+      'unsupported-environment',
+    );
   }
   return fn;
 }
@@ -167,7 +200,12 @@ export function base64ToBytes(value) {
 
 /** Strict canonical padded base64: decodes cleanly and re-encodes identically. */
 export function isCanonicalBase64(value) {
-  if (typeof value !== 'string' || value.length === 0 || value.length % 4 !== 0 || !BASE64.test(value)) {
+  if (
+    typeof value !== 'string' ||
+    value.length === 0 ||
+    value.length % 4 !== 0 ||
+    !BASE64.test(value)
+  ) {
     return false;
   }
   try {
@@ -189,7 +227,8 @@ async function readBlobBytes(blob) {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => resolve(new Uint8Array(reader.result));
-      reader.onerror = () => reject(reader.error || new Error('The stored file could not be read.'));
+      reader.onerror = () =>
+        reject(reader.error || new Error('The stored file could not be read.'));
       reader.readAsArrayBuffer(blob);
     });
   }
@@ -256,10 +295,15 @@ function exportBook(id, metadata, payload) {
   }
 
   const match = FILE_ID_SUFFIX.exec(id);
-  const nameFromId = match ? match[1] : '';
-  book.fileName = safeFileName(pick(metadata, payload, 'fileName'))
-    ? pick(metadata, payload, 'fileName')
-    : safeFileName(nameFromId) ? nameFromId : 'book.bin';
+  if (
+    !match ||
+    !safeFileName(match[1]) ||
+    !validIndex(Number(match[2])) ||
+    !validTime(Number(match[3]))
+  ) {
+    fail('A saved file has an invalid name or identity.', 'export-failed');
+  }
+  book.fileName = match[1];
   book.fileId = id;
   book.mimeType = safeMimeType(pick(metadata, payload, 'mimeType'))
     ? pick(metadata, payload, 'mimeType')
@@ -268,18 +312,16 @@ function exportBook(id, metadata, payload) {
   if (typeof format === 'string' && FORMAT_LABEL.test(format) && format) {
     book.format = format;
   }
-  book.lastModified = match ? Number(match[3]) : 0;
+  book.lastModified = Number(match[3]);
 
   const blob = payload?.blob;
-  const blobSize = blob && Number.isSafeInteger(blob.size) ? blob.size : 0;
-  if (blob && blobSize > BACKUP_LIMITS.fileBytes) {
-    fail(`"${title}" is too large to include in a backup.`, 'export-failed');
+  book.size = blob ? blob.size : Number(match[2]);
+  if (blob) {
+    if (!validIndex(blob.size) || blob.size > BACKUP_LIMITS.fileBytes) {
+      fail('A stored file is too large or invalid.', 'export-failed');
+    }
+    book.blob = { mimeType: book.mimeType, size: blob.size, data: '' };
   }
-  // The stored bytes are what get restored, so the record and its ID are
-  // written from the blob rather than from the (possibly stale) ID suffix.
-  book.size = blobSize;
-  book.fileId = match ? `file::${book.fileName}::${book.size}::${book.lastModified}` : id;
-  book.blob = { mimeType: book.mimeType, size: blobSize, data: '' };
   return book;
 }
 
@@ -335,8 +377,6 @@ export async function exportBackup() {
     const book = exportBook(id, metadataById.get(id) || null, payload);
     if (book.kind === 'file') {
       await attachBlobData(book, payload, totals);
-      book.id = book.fileId;
-      book.fileId = book.id;
     } else if (book.textLength > BACKUP_LIMITS.pasteChars) {
       fail(`"${book.title}" is too large to include in a backup.`, 'export-failed');
     }
@@ -402,8 +442,14 @@ function validateProgress(book, label) {
   if (book.scrollTop !== undefined && !(Number.isFinite(book.scrollTop) && book.scrollTop >= 0)) {
     fail(`${label} has an invalid scroll position.`);
   }
-  if (book.progressPercent !== undefined
-    && !(Number.isFinite(book.progressPercent) && book.progressPercent >= 0 && book.progressPercent <= 100)) {
+  if (
+    book.progressPercent !== undefined &&
+    !(
+      Number.isFinite(book.progressPercent) &&
+      book.progressPercent >= 0 &&
+      book.progressPercent <= 100
+    )
+  ) {
     fail(`${label} has an invalid progress value.`);
   }
 }
@@ -454,30 +500,44 @@ function validateFileBook(book, label) {
   if (book.fileId !== undefined && book.fileId !== book.id) {
     fail(`${label} file ID must match its record ID.`);
   }
-  if (!validIndex(book.size) || book.size !== Number(match[2])) {
+  if (
+    !validIndex(book.size) ||
+    !validIndex(Number(match[2])) ||
+    (book.blob === undefined && book.size !== Number(match[2]))
+  ) {
     fail(`${label} has an invalid size.`);
   }
   if (!validTime(book.lastModified) || book.lastModified !== Number(match[3])) {
     fail(`${label} has an invalid modification time.`);
   }
-  if (book.size > BACKUP_LIMITS.fileBytes) {
+  if (book.blob !== undefined && book.size > BACKUP_LIMITS.fileBytes) {
     fail(`${label} is too large.`);
   }
   if (!safeMimeType(book.mimeType)) {
     fail(`${label} has an invalid MIME type.`);
   }
-  if (book.format !== undefined
-    && !(typeof book.format === 'string' && book.format.length <= 32 && FORMAT_LABEL.test(book.format))) {
+  if (
+    book.format !== undefined &&
+    !(typeof book.format === 'string' && book.format.length <= 32 && FORMAT_LABEL.test(book.format))
+  ) {
     fail(`${label} has an invalid format.`);
   }
 
-  const description = objectAt(book.blob, `${label} file payload`);
-  onlyKeys(description, ['mimeType', 'size', 'data'], `${label} file payload`);
-  if (description.mimeType !== book.mimeType || description.size !== book.size) {
-    fail(`${label} file payload does not match its book record.`);
-  }
-  if (!isCanonicalBase64(description.data) || base64ByteLength(description.data) !== book.size) {
-    fail(`${label} file payload is not valid base64 of the declared size.`);
+  let blob;
+  if (book.blob !== undefined) {
+    const description = objectAt(book.blob, `${label} file payload`);
+    onlyKeys(description, ['mimeType', 'size', 'data'], `${label} file payload`);
+    if (description.mimeType !== book.mimeType || description.size !== book.size) {
+      fail(`${label} file payload does not match its book record.`);
+    }
+    const emptyPayload = description.data === '' && book.size === 0;
+    if (
+      !emptyPayload &&
+      (!isCanonicalBase64(description.data) || base64ByteLength(description.data) !== book.size)
+    ) {
+      fail(`${label} file payload is not valid base64 of the declared size.`);
+    }
+    blob = makeBlob(base64ToBytes(description.data), book.mimeType);
   }
 
   return {
@@ -490,7 +550,7 @@ function validateFileBook(book, label) {
     format: typeof book.format === 'string' ? book.format : undefined,
     size: book.size,
     lastModified: book.lastModified,
-    blob: makeBlob(base64ToBytes(description.data), book.mimeType),
+    ...(blob ? { blob } : {}),
     ...progressFields(book),
   };
 }
@@ -508,7 +568,10 @@ function validateHighlight(highlight, label, bookIds) {
   if (!bookIds.has(normalized.bookId)) {
     fail(`${label} refers to a book that is not in the backup.`);
   }
-  if (normalized.chapterHref !== undefined && !safeText(normalized.chapterHref, BACKUP_LIMITS.chapterHref, { allowEmpty: true })) {
+  if (
+    normalized.chapterHref !== undefined &&
+    !safeText(normalized.chapterHref, BACKUP_LIMITS.chapterHref, { allowEmpty: true })
+  ) {
     fail(`${label} has an invalid chapter reference.`);
   }
   return normalized;
@@ -547,7 +610,20 @@ export function parseBackup(jsonString) {
   }
 
   const root = objectAt(parsed, 'The backup');
-  onlyKeys(root, ['format', 'schemaVersion', 'exportedAt', 'settings', 'readerState', 'rsvp', 'books', 'highlights'], 'The backup');
+  onlyKeys(
+    root,
+    [
+      'format',
+      'schemaVersion',
+      'exportedAt',
+      'settings',
+      'readerState',
+      'rsvp',
+      'books',
+      'highlights',
+    ],
+    'The backup',
+  );
   if (root.format !== BACKUP_FORMAT) {
     fail('This file is not a ReadRot backup.');
   }
@@ -561,7 +637,11 @@ export function parseBackup(jsonString) {
   const settingsInput = objectAt(root.settings, 'Backup settings');
   onlyKeys(settingsInput, Object.keys(normalizeSettings({})), 'Backup settings');
   const readerStateInput = objectAt(root.readerState, 'Backup reader state');
-  onlyKeys(readerStateInput, ['version', 'currentChapter', 'currentBookId', 'scrollTopByBook'], 'Backup reader state');
+  onlyKeys(
+    readerStateInput,
+    ['version', 'currentChapter', 'currentBookId', 'scrollTopByBook'],
+    'Backup reader state',
+  );
   if (readerStateInput.version !== undefined && readerStateInput.version !== READER_STATE_VERSION) {
     fail('Backup reader state has an unsupported version.');
   }
@@ -578,7 +658,11 @@ export function parseBackup(jsonString) {
     const label = `Book ${index + 1}`;
     const book = objectAt(rawBooks[index], label);
     onlyKeys(book, BOOK_FIELDS, label);
-    if (typeof book.id !== 'string' || book.id.length > 1000 || !/^(?:file|paste)::/.test(book.id)) {
+    if (
+      typeof book.id !== 'string' ||
+      book.id.length > 1000 ||
+      !/^(?:file|paste)::/.test(book.id)
+    ) {
       fail(`${label} has an invalid identifier.`);
     }
     if (bookIds.has(book.id)) {
@@ -588,11 +672,26 @@ export function parseBackup(jsonString) {
     validateProgress(book, label);
 
     if (book.kind === 'paste') {
-      onlyKeys(book, ['id', 'kind', 'title', 'textLength', 'payload', 'chapter', 'scrollTop', 'rsvpIndex', 'progressPercent', 'lastReadAt'], label);
+      onlyKeys(
+        book,
+        [
+          'id',
+          'kind',
+          'title',
+          'textLength',
+          'payload',
+          'chapter',
+          'scrollTop',
+          'rsvpIndex',
+          'progressPercent',
+          'lastReadAt',
+        ],
+        label,
+      );
       books.push(validatePasteBook(book, label));
     } else if (book.kind === 'file') {
       const normalized = validateFileBook(book, label);
-      totalBytes += normalized.size;
+      totalBytes += normalized.blob?.size ?? 0;
       if (totalBytes > BACKUP_LIMITS.totalBytes) {
         fail('The backup contains too much book data.');
       }
@@ -602,7 +701,11 @@ export function parseBackup(jsonString) {
     }
   }
 
-  const rawHighlights = arrayAt(root.highlights, BACKUP_LIMITS.highlights, 'The backup highlight list');
+  const rawHighlights = arrayAt(
+    root.highlights,
+    BACKUP_LIMITS.highlights,
+    'The backup highlight list',
+  );
   const highlightIds = new Set();
   const highlights = rawHighlights.map((highlight, index) => {
     const label = `Highlight ${index + 1}`;
