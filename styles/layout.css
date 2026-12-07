@@ -1,0 +1,45 @@
+#classic-reader.horizontal {
+  max-width: none;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  display: block;
+}
+
+#classic-reader.horizontal .chapter-panel {
+  width: 100%;
+  height: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 2rem max(1rem, calc((100vw - var(--reading-width)) / 2)) 7rem;
+  columns: calc(min(var(--reading-width), 100vw - 2rem)) auto;
+  column-gap: max(2rem, calc(100vw - min(var(--reading-width), 100vw - 2rem)));
+  column-fill: auto;
+  scrollbar-width: none;
+  scroll-behavior: smooth;
+  overscroll-behavior: contain;
+}
+
+#classic-reader.horizontal .chapter-panel::-webkit-scrollbar {
+  display: none;
+}
+
+#classic-reader.horizontal .chapter-divider + .paged-chapter {
+  break-before: column;
+}
+
+#classic-reader.horizontal.rtl {
+  direction: rtl;
+}
+
+#classic-reader .chapter-panel {
+  min-width: 0;
+}
+
+.chapter-divider {
+  height: 1px;
+  background: var(--border);
+  margin: 2rem 0;
+}
