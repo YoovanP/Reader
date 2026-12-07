@@ -173,6 +173,34 @@ describe('KeyManager safe failures', () => {
     expect(session.data.size).toBe(0);
   });
 
+  it('preserves the current key when the destination rejects the save', () => {
+    KeyManager.save('openai', 'session-key', false, { session, persistent });
+
+    expect(
+      KeyManager.save('openai', 'replacement', true, {
+        session,
+        persistent: createBrokenStore(),
+      }),
+    ).toBe(false);
+    expect(KeyManager.get('openai', { session, persistent })).toBe('session-key');
+  });
+
+  it('restores the destination when the old slot cannot be cleared', () => {
+    const oldStore = createStore();
+    oldStore.removeItem = () => {
+      throw new Error('Storage write denied');
+    };
+    KeyManager.save('openai', 'persisted-key', true, { session: null, persistent });
+
+    expect(
+      KeyManager.save('openai', 'replacement', true, {
+        session: oldStore,
+        persistent,
+      }),
+    ).toBe(false);
+    expect(KeyManager.get('openai', { session: null, persistent })).toBe('persisted-key');
+  });
+
   it('tolerates storage that throws', () => {
     const broken = { session: createBrokenStore(), persistent: createBrokenStore() };
     expect(KeyManager.get('gemini', broken)).toBeNull();

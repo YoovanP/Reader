@@ -19,7 +19,7 @@ function storageKey(provider) {
 
 function requireProvider(provider) {
   if (!SUPPORTED_PROVIDERS.includes(provider)) {
-    throw new TypeError(`Unsupported API key provider: ${String(provider)}`);
+    throw new TypeError('Unsupported API key provider.');
   }
   return provider;
 }
@@ -46,20 +46,22 @@ function read(store, key) {
 }
 
 function write(store, key, value) {
-  if (!store) return;
+  if (!store) return false;
   try {
     store.setItem(key, value);
+    return true;
   } catch {
-    // Quota errors or disabled storage must not crash the reader.
+    return false;
   }
 }
 
 function remove(store, key) {
-  if (!store) return;
+  if (!store) return true;
   try {
     store.removeItem(key);
+    return true;
   } catch {
-    // Ignore storage failures; there is nothing to clear.
+    return false;
   }
 }
 
@@ -107,9 +109,14 @@ export const KeyManager = {
 
     const target = persist ? persistent : session;
     const other = persist ? session : persistent;
-    remove(other, key);
-    write(target, key, trimmed);
-    return true;
+    const previous = read(target, key);
+    if (!write(target, key, trimmed)) return false;
+    if (remove(other, key)) return true;
+
+    // Keep the prior selection when the other slot cannot be cleared.
+    if (previous === null) remove(target, key);
+    else write(target, key, previous);
+    return false;
   },
 
   /** Remove a provider's key from both storage areas. */
