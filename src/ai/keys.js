@@ -25,23 +25,23 @@ function requireProvider(provider) {
 }
 
 /**
- * Resolve a Web Storage area. Storage access can throw (blocked cookies,
- * sandboxed iframes, privacy settings), so failures degrade to "unavailable".
+ * Keep a blocked storage area distinct from an absent area. A blocked area
+ * may contain a credential that still needs to be cleared.
  */
 function resolveStore(name) {
   try {
     return globalThis[name] ?? null;
   } catch {
-    return null;
+    return undefined;
   }
 }
 
 function read(store, key) {
-  if (!store) return null;
+  if (store === null) return null;
   try {
-    return store.getItem(key);
+    return store?.getItem(key);
   } catch {
-    return null;
+    return undefined;
   }
 }
 
@@ -56,13 +56,19 @@ function write(store, key, value) {
 }
 
 function remove(store, key) {
-  if (!store) return true;
+  if (store === null) return true;
+  if (!store) return false;
   try {
     store.removeItem(key);
     return true;
   } catch {
     return false;
   }
+}
+
+function clearKey(key, session, persistent) {
+  // Remove the fallback first so a partial clear cannot reactivate it.
+  return remove(persistent, key) && remove(session, key);
 }
 
 function normalizeValue(value) {
@@ -79,10 +85,7 @@ export const KeyManager = {
     { session = resolveStore('sessionStorage'), persistent = resolveStore('localStorage') } = {},
   ) {
     const key = storageKey(requireProvider(provider));
-    const sessionValue = read(session, key);
-    if (sessionValue) return sessionValue;
-    const persistentValue = read(persistent, key);
-    return persistentValue || null;
+    return normalizeValue(read(session, key)) || normalizeValue(read(persistent, key)) || null;
   },
 
   /**
@@ -90,7 +93,7 @@ export const KeyManager = {
    * keeps it in sessionStorage for this tab. Saving clears the other slot. A
    * blank value clears both slots.
    *
-   * @returns {boolean} whether a non-blank key was stored.
+   * @returns {boolean} whether the requested save or clear completed.
    */
   save(
     provider,
@@ -101,16 +104,14 @@ export const KeyManager = {
     const key = storageKey(requireProvider(provider));
     const trimmed = normalizeValue(value);
 
-    if (!trimmed) {
-      remove(session, key);
-      remove(persistent, key);
-      return false;
-    }
+    if (!trimmed) return clearKey(key, session, persistent);
 
     const target = persist ? persistent : session;
     const other = persist ? session : persistent;
     const previous = read(target, key);
-    if (!write(target, key, trimmed)) return false;
+    if (previous === undefined || other === undefined || !write(target, key, trimmed)) {
+      return false;
+    }
     if (remove(other, key)) return true;
 
     // Keep the prior selection when the other slot cannot be cleared.
@@ -119,14 +120,13 @@ export const KeyManager = {
     return false;
   },
 
-  /** Remove a provider's key from both storage areas. */
+  /** Return whether a provider's key was cleared from both storage areas. */
   clear(
     provider,
     { session = resolveStore('sessionStorage'), persistent = resolveStore('localStorage') } = {},
   ) {
     const key = storageKey(requireProvider(provider));
-    remove(session, key);
-    remove(persistent, key);
+    return clearKey(key, session, persistent);
   },
 };
 

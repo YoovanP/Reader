@@ -125,7 +125,7 @@ describe('KeyManager.save', () => {
     for (const blank of ['', '   ', '\n\t', null, undefined, 42, {}]) {
       persistent.data.set(`${PREFIX}gemini`, 'persisted');
       session.data.set(`${PREFIX}gemini`, 'session');
-      expect(KeyManager.save('gemini', blank, true, { session, persistent })).toBe(false);
+      expect(KeyManager.save('gemini', blank, true, { session, persistent })).toBe(true);
       expect(persistent.data.has(`${PREFIX}gemini`)).toBe(false);
       expect(session.data.has(`${PREFIX}gemini`)).toBe(false);
     }
@@ -149,7 +149,7 @@ describe('KeyManager.clear', () => {
   it('clears both storage slots', () => {
     persistent = createStore({ [`${PREFIX}gemini`]: 'persisted' });
     session = createStore({ [`${PREFIX}gemini`]: 'session' });
-    KeyManager.clear('gemini', { session, persistent });
+    expect(KeyManager.clear('gemini', { session, persistent })).toBe(true);
     expect(persistent.data.has(`${PREFIX}gemini`)).toBe(false);
     expect(session.data.has(`${PREFIX}gemini`)).toBe(false);
     expect(KeyManager.get('gemini', { session, persistent })).toBeNull();
@@ -199,6 +199,64 @@ describe('KeyManager safe failures', () => {
       }),
     ).toBe(false);
     expect(KeyManager.get('openai', { session: null, persistent })).toBe('persisted-key');
+  });
+
+  it('reports an incomplete clear without reactivating the persisted key', () => {
+    const key = PREFIX + 'gemini';
+    session = createStore({ [key]: 'session-key' });
+    persistent = createStore({ [key]: 'older-persisted-key' });
+    persistent.removeItem = () => {
+      throw new Error('Storage access denied');
+    };
+
+    expect(KeyManager.clear('gemini', { session, persistent })).toBe(false);
+    expect(KeyManager.save('gemini', '', true, { session, persistent })).toBe(false);
+    expect(KeyManager.get('gemini', { session, persistent })).toBe('session-key');
+  });
+
+  it('preserves the session key if browser storage access is blocked mid-session', () => {
+    const key = PREFIX + 'gemini';
+    session = createStore({ [key]: 'session-key' });
+    persistent = createStore({ [key]: 'older-persisted-key' });
+    vi.stubGlobal('localStorage', persistent);
+    vi.stubGlobal('sessionStorage', session);
+    try {
+      Object.defineProperty(globalThis, 'localStorage', {
+        configurable: true,
+        get() {
+          throw new Error('Storage access denied');
+        },
+      });
+
+      expect(KeyManager.save('gemini', 'replacement', false)).toBe(false);
+      expect(KeyManager.clear('gemini')).toBe(false);
+      expect(KeyManager.get('gemini')).toBe('session-key');
+      expect(persistent.data.get(key)).toBe('older-persisted-key');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('leaves the destination untouched when it cannot be read for rollback', () => {
+    const key = PREFIX + 'openrouter';
+    session = createStore({ [key]: 'session-key' });
+    persistent = createStore({ [key]: 'persisted-key' });
+    persistent.getItem = () => {
+      throw new Error('Storage read denied');
+    };
+    session.removeItem = () => {
+      throw new Error('Storage removal denied');
+    };
+
+    expect(KeyManager.save('openrouter', 'replacement', true, { session, persistent })).toBe(false);
+    expect(persistent.data.get(key)).toBe('persisted-key');
+    expect(session.data.get(key)).toBe('session-key');
+  });
+
+  it('ignores whitespace-only legacy values when a persistent key exists', () => {
+    session = createStore({ [PREFIX + 'openai']: '  ' });
+    persistent = createStore({ [PREFIX + 'openai']: 'persisted-key' });
+    expect(KeyManager.get('openai', { session, persistent })).toBe('persisted-key');
   });
 
   it('tolerates storage that throws', () => {
