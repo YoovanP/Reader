@@ -1,0 +1,232 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { KEY_PREFIX, KeyManager, SUPPORTED_PROVIDERS } from '../../src/ai/keys.js';
+
+const PREFIX = 'readrot-key-';
+
+function createStore(initial = {}) {
+  const data = new Map(Object.entries(initial));
+  return {
+    data,
+    getItem: (key) => (data.has(key) ? data.get(key) : null),
+    setItem: (key, value) => {
+      data.set(key, String(value));
+    },
+    removeItem: (key) => {
+      data.delete(key);
+    },
+  };
+}
+
+function createBrokenStore() {
+  return {
+    getItem: () => {
+      throw new Error('SecurityError: storage is disabled');
+    },
+    setItem: () => {
+      throw new Error('QuotaExceededError');
+    },
+    removeItem: () => {
+      throw new Error('SecurityError: storage is disabled');
+    },
+  };
+}
+
+let persistent;
+let session;
+
+beforeEach(() => {
+  persistent = createStore();
+  session = createStore();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe('KeyManager storage prefix', () => {
+  it('keeps the legacy readrot-key- prefix', () => {
+    expect(KEY_PREFIX).toBe(PREFIX);
+    KeyManager.save('gemini', 'abc', true, { session, persistent });
+    expect(persistent.data.get(`${PREFIX}gemini`)).toBe('abc');
+  });
+
+  it('supports Gemini, OpenAI, and OpenRouter', () => {
+    expect([...SUPPORTED_PROVIDERS]).toEqual(['gemini', 'openai', 'openrouter']);
+    for (const provider of SUPPORTED_PROVIDERS) {
+      KeyManager.save(provider, `${provider}-key`, true, { session, persistent });
+      expect(persistent.data.get(`${PREFIX}${provider}`)).toBe(`${provider}-key`);
+    }
+  });
+});
+
+describe('KeyManager.get', () => {
+  it('returns null when nothing is stored', () => {
+    expect(KeyManager.get('gemini', { session, persistent })).toBeNull();
+  });
+
+  it('loads legacy persisted keys', () => {
+    persistent = createStore({ [`${PREFIX}openai`]: 'sk-legacy' });
+    expect(KeyManager.get('openai', { session, persistent })).toBe('sk-legacy');
+  });
+
+  it('loads legacy session keys', () => {
+    session = createStore({ [`${PREFIX}openrouter`]: 'or-legacy' });
+    expect(KeyManager.get('openrouter', { session, persistent })).toBe('or-legacy');
+  });
+
+  it('prefers session keys over persisted keys', () => {
+    persistent = createStore({ [`${PREFIX}gemini`]: 'persisted' });
+    session = createStore({ [`${PREFIX}gemini`]: 'session' });
+    expect(KeyManager.get('gemini', { session, persistent })).toBe('session');
+  });
+
+  it('does not read other providers or other storage keys', () => {
+    persistent = createStore({
+      [`${PREFIX}openai`]: 'sk-openai',
+      'readrot-settings': '{}',
+      gemini: 'unprefixed',
+    });
+    expect(KeyManager.get('gemini', { session, persistent })).toBeNull();
+  });
+});
+
+describe('KeyManager.save', () => {
+  it('persists by default', () => {
+    KeyManager.save('gemini', 'g-key', undefined, { session, persistent });
+    expect(persistent.data.get(`${PREFIX}gemini`)).toBe('g-key');
+    expect(session.data.has(`${PREFIX}gemini`)).toBe(false);
+    expect(KeyManager.get('gemini', { session, persistent })).toBe('g-key');
+  });
+
+  it('persist=false stores in session only', () => {
+    KeyManager.save('openai', 'sk-session', false, { session, persistent });
+    expect(session.data.get(`${PREFIX}openai`)).toBe('sk-session');
+    expect(persistent.data.has(`${PREFIX}openai`)).toBe(false);
+  });
+
+  it('clears the other storage slot when switching from persisted to session', () => {
+    KeyManager.save('gemini', 'old-persisted', true, { session, persistent });
+    KeyManager.save('gemini', 'new-session', false, { session, persistent });
+    expect(persistent.data.has(`${PREFIX}gemini`)).toBe(false);
+    expect(session.data.get(`${PREFIX}gemini`)).toBe('new-session');
+    expect(KeyManager.get('gemini', { session, persistent })).toBe('new-session');
+  });
+
+  it('clears the other storage slot when switching from session to persisted', () => {
+    session = createStore({ [`${PREFIX}openrouter`]: 'legacy-session' });
+    KeyManager.save('openrouter', 'new-persisted', true, { session, persistent });
+    expect(session.data.has(`${PREFIX}openrouter`)).toBe(false);
+    expect(persistent.data.get(`${PREFIX}openrouter`)).toBe('new-persisted');
+  });
+
+  it('clears both slots on a blank value', () => {
+    persistent = createStore({ [`${PREFIX}gemini`]: 'persisted' });
+    session = createStore({ [`${PREFIX}gemini`]: 'session' });
+    for (const blank of ['', '   ', '\n\t', null, undefined, 42, {}]) {
+      persistent.data.set(`${PREFIX}gemini`, 'persisted');
+      session.data.set(`${PREFIX}gemini`, 'session');
+      expect(KeyManager.save('gemini', blank, true, { session, persistent })).toBe(false);
+      expect(persistent.data.has(`${PREFIX}gemini`)).toBe(false);
+      expect(session.data.has(`${PREFIX}gemini`)).toBe(false);
+    }
+  });
+
+  it('trims surrounding whitespace from saved values', () => {
+    KeyManager.save('openai', '  sk-trimmed \n', true, { session, persistent });
+    expect(KeyManager.get('openai', { session, persistent })).toBe('sk-trimmed');
+  });
+
+  it('leaves other providers untouched', () => {
+    KeyManager.save('gemini', 'g', true, { session, persistent });
+    KeyManager.save('openai', 'o', false, { session, persistent });
+    KeyManager.clear('openrouter', { session, persistent });
+    expect(KeyManager.get('gemini', { session, persistent })).toBe('g');
+    expect(KeyManager.get('openai', { session, persistent })).toBe('o');
+  });
+});
+
+describe('KeyManager.clear', () => {
+  it('clears both storage slots', () => {
+    persistent = createStore({ [`${PREFIX}gemini`]: 'persisted' });
+    session = createStore({ [`${PREFIX}gemini`]: 'session' });
+    KeyManager.clear('gemini', { session, persistent });
+    expect(persistent.data.has(`${PREFIX}gemini`)).toBe(false);
+    expect(session.data.has(`${PREFIX}gemini`)).toBe(false);
+    expect(KeyManager.get('gemini', { session, persistent })).toBeNull();
+  });
+
+  it('is a no-op when nothing is stored', () => {
+    expect(() => KeyManager.clear('openai', { session, persistent })).not.toThrow();
+    expect(persistent.data.size).toBe(0);
+    expect(session.data.size).toBe(0);
+  });
+});
+
+describe('KeyManager safe failures', () => {
+  it('rejects unsupported providers without storing anything', () => {
+    expect(() => KeyManager.save('anthropic', 'x', true, { session, persistent })).toThrow(
+      TypeError,
+    );
+    expect(() => KeyManager.get('anthropic', { session, persistent })).toThrow(TypeError);
+    expect(() => KeyManager.clear('anthropic', { session, persistent })).toThrow(TypeError);
+    expect(persistent.data.size).toBe(0);
+    expect(session.data.size).toBe(0);
+  });
+
+  it('tolerates storage that throws', () => {
+    const broken = { session: createBrokenStore(), persistent: createBrokenStore() };
+    expect(KeyManager.get('gemini', broken)).toBeNull();
+    expect(() => KeyManager.save('gemini', 'g', true, broken)).not.toThrow();
+    expect(() => KeyManager.save('gemini', '', true, broken)).not.toThrow();
+    expect(() => KeyManager.clear('gemini', broken)).not.toThrow();
+  });
+
+  it('falls back to the persisted key when the session area throws', () => {
+    persistent = createStore({ [`${PREFIX}gemini`]: 'persisted' });
+    expect(KeyManager.get('gemini', { session: createBrokenStore(), persistent })).toBe(
+      'persisted',
+    );
+  });
+
+  it('does not throw when Web Storage is unavailable', () => {
+    vi.stubGlobal('localStorage', undefined);
+    vi.stubGlobal('sessionStorage', undefined);
+    try {
+      expect(KeyManager.get('openai')).toBeNull();
+      expect(() => KeyManager.save('openai', 'sk', true)).not.toThrow();
+      expect(() => KeyManager.clear('openai')).not.toThrow();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('uses the global localStorage and sessionStorage by default', () => {
+    vi.stubGlobal('localStorage', persistent);
+    vi.stubGlobal('sessionStorage', session);
+    try {
+      KeyManager.save('openrouter', 'or-key');
+      expect(persistent.data.get(`${PREFIX}openrouter`)).toBe('or-key');
+      KeyManager.save('openrouter', 'or-tab', false);
+      expect(session.data.get(`${PREFIX}openrouter`)).toBe('or-tab');
+      expect(persistent.data.has(`${PREFIX}openrouter`)).toBe(false);
+      KeyManager.clear('openrouter');
+      expect(KeyManager.get('openrouter')).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('never logs key material', () => {
+    const spies = ['log', 'info', 'warn', 'error', 'debug'].map((method) =>
+      vi.spyOn(console, method).mockImplementation(() => {}),
+    );
+    const secret = 'sk-super-secret-value';
+    KeyManager.save('openai', secret, true, { session, persistent });
+    KeyManager.get('openai', { session, persistent });
+    KeyManager.save('openai', '', true, { session, persistent });
+    KeyManager.save('openai', secret, true, { session, persistent });
+    KeyManager.clear('openai', { session, persistent });
+    expect(spies.every((spy) => spy.mock.calls.length === 0)).toBe(true);
+    expect(spies.every((spy) => !JSON.stringify(spy.mock.calls).includes(secret))).toBe(true);
+  });
+});
