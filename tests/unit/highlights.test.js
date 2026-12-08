@@ -305,6 +305,7 @@ describe('highlights controller', () => {
     expect(popover.getAttribute('role')).toBe('dialog');
     expect(popover.getAttribute('aria-label')).toBe('Highlight selection');
 
+    popover.querySelector('[data-field="color"]').value = 'green';
     click(findByAction(popover, 'save'));
     await flush();
 
@@ -316,6 +317,7 @@ describe('highlights controller', () => {
       ...expected,
       quote,
       chapterHref: 'chapters/one.xhtml',
+      color: 'green',
     });
     expect(record.id).toMatch(/^hl-/);
     expect(marks(root)).toHaveLength(1);

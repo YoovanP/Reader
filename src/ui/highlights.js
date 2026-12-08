@@ -648,7 +648,7 @@ function createController(rootEl, state, actions) {
   }
 
   function onKeyUp(event) {
-    if (disposed || popover || event.key !== 'Shift') {
+    if (disposed || (popover && !popover.hidden) || event.key !== 'Shift') {
       return;
     }
     const found = captureSelection();
@@ -784,7 +784,6 @@ function createController(rootEl, state, actions) {
       suffix: found.suffix,
       rect: found.rect,
       note: '',
-      color: 'yellow',
     };
     clearPreview();
     try {
@@ -921,6 +920,7 @@ function createController(rootEl, state, actions) {
       restorePreservedSelection();
     }
     const context = pending;
+    const color = popover?.querySelector('[data-field="color"]')?.value;
     const selectionState = win.getSelection?.();
     closePopover();
     clearPreview();
@@ -941,7 +941,7 @@ function createController(rootEl, state, actions) {
       prefix: context.prefix,
       suffix: context.suffix,
       note: context.note,
-      color: context.color,
+      color,
     });
   }
 
@@ -1483,8 +1483,9 @@ function createController(rootEl, state, actions) {
 
   function exportMarkdown() {
     const ordered = sortedHighlights();
+    const title = String(state.bookTitle || state.book?.title || state.book?.name || '').trim();
     const markdown = buildMarkdown(ordered, {
-      title: String(state.bookTitle || state.book?.title || '').trim(),
+      title,
       chapters: chapters(),
     });
     if (typeof win.Blob !== 'function' || typeof win.URL?.createObjectURL !== 'function') {
@@ -1496,7 +1497,7 @@ function createController(rootEl, state, actions) {
     downloadUrls.add(url);
     const link = doc.createElement('a');
     link.href = url;
-    link.download = `${safeFileName(state.bookTitle || state.book?.title || 'highlights')} highlights.md`;
+    link.download = `${safeFileName(title || 'highlights')} highlights.md`;
     link.rel = 'noopener';
     link.hidden = true;
     (doc.body || rootEl).appendChild(link);
@@ -1551,6 +1552,8 @@ function createController(rootEl, state, actions) {
 
   return {
     refresh(nextBookId) {
+      closePopover();
+      pending = null;
       if (nextBookId !== undefined) {
         state.bookId = nextBookId;
       }
