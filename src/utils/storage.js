@@ -503,8 +503,14 @@ function fhOpen() {
     return fhPendingOpen;
   }
 
+  let request;
+  try {
+    request = openHandleRequest();
+  } catch (error) {
+    return Promise.reject(error instanceof LibraryOpenError ? error : new LibraryOpenError('Could not open the file handle database.', 'open-failed', error));
+  }
+
   fhPendingOpen = new Promise((resolve, reject) => {
-    let request;
     let settled = false;
     let blockedTimer = null;
 
@@ -517,17 +523,6 @@ function fhOpen() {
       fhPendingOpen = null;
       callback(value);
     };
-
-    try {
-      request = openHandleRequest();
-    } catch (error) {
-      finish(reject, error instanceof LibraryOpenError ? error : new LibraryOpenError(
-        'Could not open the file handle database.',
-        'open-failed',
-        error,
-      ));
-      return;
-    }
 
     request.onupgradeneeded = (event) => {
       const database = request.result;

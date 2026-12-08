@@ -49,6 +49,8 @@ import {
   LibraryDB,
   isForbiddenObjectKey,
   isRecord,
+  isValidHighlightId,
+  isValidLibraryId,
   normalizeHighlight,
   normalizeProgressPatch,
 } from './library.js';
@@ -87,7 +89,7 @@ const SAFE_FILE_NAME = /^[^<>:"/\\|?*]+$/;
 const MIME_TYPE =
   /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+(?:\s*;\s*[a-z0-9!#$&^_.+-]+=[a-z0-9!#$&^_.+-]+)*$/i;
 const FORMAT_LABEL = /^[A-Za-z0-9+-.]+$/;
-const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 const FILE_ID_SUFFIX = /^file::([\s\S]+)::(\d+)::(\d+)$/;
 const GENERIC_MIME_TYPE = 'application/octet-stream';
 
@@ -183,8 +185,8 @@ function codec(name, codecEnvironment) {
 
 export function bytesToBase64(bytes) {
   let binary = '';
-  for (const code of bytes) {
-    binary += String.fromCharCode(code);
+  for (let offset = 0; offset < bytes.length; offset += 32768) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + 32768));
   }
   return codec('btoa', globalThis)(binary);
 }
@@ -198,21 +200,22 @@ export function base64ToBytes(value) {
   return bytes;
 }
 
-/** Strict canonical padded base64: decodes cleanly and re-encodes identically. */
+/** Validate in one pass without decoding or backtracking over a large file. */
 export function isCanonicalBase64(value) {
-  if (
-    typeof value !== 'string' ||
-    value.length === 0 ||
-    value.length % 4 !== 0 ||
-    !BASE64.test(value)
-  ) {
+  if (typeof value !== 'string' || value.length === 0 || value.length % 4 !== 0) {
     return false;
   }
-  try {
-    return bytesToBase64(base64ToBytes(value)) === value;
-  } catch (_error) {
+  const padding = value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0;
+  const end = value.length - padding;
+  if (/[^A-Za-z0-9+/]/.test(value.slice(0, end))) {
     return false;
   }
+  if (padding === 0) {
+    return true;
+  }
+  const lastDigit = BASE64_ALPHABET.indexOf(value[end - 1]);
+  const unusedBits = padding === 2 ? 15 : 3;
+  return (lastDigit & unusedBits) === 0;
 }
 
 function base64ByteLength(value) {
@@ -280,9 +283,20 @@ function exportBook(id, metadata, payload) {
   const title = safeText(pick(metadata, payload, 'title'), BACKUP_LIMITS.title)
     ? pick(metadata, payload, 'title')
     : 'Untitled';
+  if (!isValidLibraryId(id)) {
+    fail('A saved book has an invalid identity.', 'export-failed');
+  }
+  const kind = id.startsWith('paste::') ? 'paste' : 'file';
+  const storedKind = pick(metadata, payload, 'kind');
+  if (
+    (storedKind && storedKind !== kind) ||
+    (kind === 'file' && typeof payload?.textContent === 'string')
+  ) {
+    fail('A saved book has inconsistent content and identity.', 'export-failed');
+  }
   const book = {
     id,
-    kind: id.startsWith('paste::') ? 'paste' : 'file',
+    kind,
     title,
     ...exportProgress(metadata, payload),
   };
@@ -489,6 +503,9 @@ function validatePasteBook(book, label) {
 }
 
 function validateFileBook(book, label) {
+  if (Object.hasOwn(book, 'payload') || Object.hasOwn(book, 'textLength')) {
+    fail(label + ' has fields reserved for pasted text.');
+  }
   const match = FILE_ID_SUFFIX.exec(book.id);
   const fileName = match ? match[1] : '';
   if (!safeFileName(fileName)) {
@@ -558,11 +575,17 @@ function validateFileBook(book, label) {
 function validateHighlight(highlight, label, bookIds) {
   const record = objectAt(highlight, label);
   onlyKeys(record, HIGHLIGHT_FIELDS, label);
-  if (record.id !== undefined && typeof record.id !== 'string') {
+  if (!isValidHighlightId(record.id)) {
     fail(`${label} has an invalid identifier.`);
   }
   const normalized = normalizeHighlight(record);
-  if (!normalized) {
+  if (
+    !normalized ||
+    !validTime(record.createdAt) ||
+    ['quote', 'chapterHref', 'prefix', 'suffix'].some(
+      (field) => record[field] !== normalized[field],
+    )
+  ) {
     fail(`${label} has an invalid anchor, quote, or book reference.`);
   }
   if (!bookIds.has(normalized.bookId)) {
@@ -659,9 +682,8 @@ export function parseBackup(jsonString) {
     const book = objectAt(rawBooks[index], label);
     onlyKeys(book, BOOK_FIELDS, label);
     if (
-      typeof book.id !== 'string' ||
-      book.id.length > 1000 ||
-      !/^(?:file|paste)::/.test(book.id)
+      !isValidLibraryId(book.id) ||
+      ((book.kind === 'file' || book.kind === 'paste') && !book.id.startsWith(book.kind + '::'))
     ) {
       fail(`${label} has an invalid identifier.`);
     }

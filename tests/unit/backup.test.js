@@ -671,6 +671,18 @@ function expectRejected(input) {
 // â”€â”€ Schema and migrations â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 describe('readrot-library v3 schema', () => {
+  it.each([LibraryDB, FileHandleDB])(
+    'can retry after a synchronous IndexedDB open failure',
+    async (store) => {
+      vi.spyOn(globalThis.indexedDB, 'open').mockImplementationOnce(() => {
+        throw new DOMException('Storage temporarily unavailable', 'SecurityError');
+      });
+      await expect(store.open()).rejects.toMatchObject({ code: 'open-failed' });
+      const db = await store.open();
+      expect(db.name).toBe(store === LibraryDB ? LIBRARY_DB_NAME : FH_DB_NAME);
+    },
+  );
+
   it('creates items, metadata and highlights stores with their indexes on a fresh install', async () => {
     const database = await LibraryDB.open();
     expect(LIBRARY_DB_VERSION).toBe(3);
@@ -1050,6 +1062,20 @@ describe('backup export/import', () => {
     expect((await FileHandleDB.getHandle(ids.fileId)).name).toBe('Book One.epub');
   });
 
+  it('round-trips an 8 MiB book with its original bytes', async () => {
+    const bytes = new Uint8Array(8 * 1024 * 1024).fill(173);
+    bytes[0] = 7;
+    bytes[bytes.length - 1] = 41;
+    const file = new File([bytes], 'Large book.txt', { type: 'text/plain', lastModified: 1 });
+    const id = makeFileId(file);
+    await putLibraryItem({ id, kind: 'file', title: file.name, fileName: file.name, blob: file });
+    const backup = await exportBackup();
+    await importBackup(backup);
+    const restored = new Uint8Array(await (await getLibraryItem(id)).blob.arrayBuffer());
+    expect(restored.every((byte, index) => byte === bytes[index])).toBe(true);
+    expect(restored.length).toBe(bytes.length);
+  }, 15000);
+
   it('preserves zero-byte files and metadata-only records with their original ids', async () => {
     const emptyId = makeFileId({ name: 'Empty.txt', size: 0, lastModified: 123 });
     const metadataId = makeFileId({ name: 'Saved.txt', size: 8, lastModified: 124 });
@@ -1201,6 +1227,32 @@ describe('backup import validation', () => {
     await expectRejected(JSON.stringify(duplicate));
   });
 
+  it('rejects malformed or cross-kind ids and file records with paste payloads', async () => {
+    await seedFullState();
+    const json = await exportBackup();
+    for (const change of [
+      (paste) => {
+        paste.id = 'paste::invalid';
+      },
+      (paste) => {
+        paste.id = 'file::Test.txt::10::1';
+      },
+      (_paste, file) => {
+        file.payload = 'unexpected text';
+      },
+      (_paste, file) => {
+        file.textLength = 1;
+      },
+    ]) {
+      const backup = JSON.parse(json);
+      change(
+        backup.books.find((book) => book.kind === 'paste'),
+        backup.books.find((book) => book.kind === 'file'),
+      );
+      await expectRejected(JSON.stringify(backup));
+    }
+  });
+
   it('rejects broken highlight anchors and dangling book references', async () => {
     // Highlight ids come from a fresh seed; build them here so the test does
     // not depend on the seed's id generator.
@@ -1252,6 +1304,22 @@ describe('backup import validation', () => {
     );
     await expectRejected(
       mutate((h) => {
+        delete h.id;
+      }),
+    );
+    await expectRejected(
+      mutate((h) => {
+        h.quote = 'a'.repeat(20001);
+      }),
+    );
+    await expectRejected(
+      mutate((h) => {
+        h.prefix = 'a'.repeat(2001);
+      }),
+    );
+
+    await expectRejected(
+      mutate((h) => {
         h.extra = 'field';
       }),
     );
@@ -1298,6 +1366,11 @@ describe('backup helpers', () => {
     expect(isCanonicalBase64('aGVsbG8')).toBe(false);
     expect(isCanonicalBase64('aGVs bG8=')).toBe(false);
     expect(isCanonicalBase64('')).toBe(false);
+    expect(isCanonicalBase64('AA==')).toBe(true);
+    expect(isCanonicalBase64('AB==')).toBe(false);
+    expect(isCanonicalBase64('AAA=')).toBe(true);
+    expect(isCanonicalBase64('AAB=')).toBe(false);
+    expect(isCanonicalBase64('A===')).toBe(false);
   });
 
   it('validates a backup without writing anything', async () => {

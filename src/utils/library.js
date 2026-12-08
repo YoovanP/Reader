@@ -446,8 +446,14 @@ export function open() {
     return pendingOpen;
   }
 
+  let request;
+  try {
+    request = getIndexedDB().open(LIBRARY_DB_NAME, LIBRARY_DB_VERSION);
+  } catch (error) {
+    return Promise.reject(new LibraryOpenError('Could not open the library database.', 'open-failed', error));
+  }
+
   pendingOpen = new Promise((resolve, reject) => {
-    let request;
     let settled = false;
     let blockedTimer = null;
     let upgradeFailure = null;
@@ -461,13 +467,6 @@ export function open() {
       pendingOpen = null;
       callback(value);
     };
-
-    try {
-      request = getIndexedDB().open(LIBRARY_DB_NAME, LIBRARY_DB_VERSION);
-    } catch (error) {
-      finish(reject, new LibraryOpenError('Could not open the library database.', 'open-failed', error));
-      return;
-    }
 
     request.onupgradeneeded = (event) => {
       // Hold onto the versionchange transaction: browsers may clear
