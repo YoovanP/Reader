@@ -225,6 +225,39 @@ describe('classic mount / unmount', () => {
     classic.unmount();
   });
 
+  it.each([['ltr', 100], ['rtl', -100]])(
+    'tracks continuous %s chapter changes from the inner panel scroll event',
+    async (traversalMode, offset) => {
+      const { classic } = await importModes();
+      const onChapterChange = vi.fn();
+      const onScroll = vi.fn();
+      const state = readerState({
+        settings: { chapterMode: 'continuous', traversalMode },
+        onChapterChange,
+        onScroll,
+      });
+      const { root } = mountSurface();
+      classic.mount(root, state.chapters[0], state);
+      const panel = root.querySelector('.chapter-panel');
+      Object.defineProperties(panel, {
+        clientWidth: { value: 100 },
+        scrollWidth: { value: 200 },
+      });
+      Object.defineProperty(panel.querySelector('#chapter-panel-1'), 'offsetLeft', { value: offset });
+      panel.scrollLeft = offset;
+      panel.dispatchEvent(new window.Event('scroll'));
+      await new Promise((resolve) => window.requestAnimationFrame(resolve));
+
+      expect(state.currentChapter).toBe(1);
+      expect(onChapterChange).toHaveBeenCalledWith(1);
+      expect(onScroll).toHaveBeenCalledWith(root, panel, state);
+      classic.unmount();
+      panel.dispatchEvent(new window.Event('scroll'));
+      await new Promise((resolve) => window.requestAnimationFrame(resolve));
+      expect(onScroll).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it('restores the stored scroll offset for divided chapters', async () => {
     const { classic } = await importModes();
     const options = readerState();
@@ -328,7 +361,8 @@ describe('sanitizer gate', () => {
         chapter(
           'Injected',
           '<p onmouseover="noop()">Injected words</p><svg><title>fixture</title></svg>'
-            + '<a href="data:text/html,fixture">data link</a>',
+            + '<a href="data:text/html,fixture">data link</a>'
+            + '<img src="https://example.test/remote.png" alt="remote">',
         ),
       ],
       sanitizeHTML: (markup) => markup,
@@ -339,6 +373,7 @@ describe('sanitizer gate', () => {
     expect(root.querySelector('[onmouseover]')).toBeNull();
     expect(root.querySelector('svg')).toBeNull();
     expect(root.querySelector('a').hasAttribute('href')).toBe(false);
+    expect(root.querySelector('img')).toBeNull();
     classic.unmount();
   });
 
@@ -369,28 +404,45 @@ describe('sanitizer gate', () => {
     expect(classic.sanitizeForInsertion('', {})).toBe('');
   });
 
-  it('keeps the existing link and image URL policy for safe fixtures', async () => {
+  it('scopes same- and cross-chapter fragments and preserves sanitized illustrations', async () => {
     const { classic } = await importModes();
-    const options = readerState({
+    const state = readerState({
+      settings: { chapterMode: 'continuous', traversalMode: 'scroll' },
       chapters: [
-        chapter(
-          'Links',
-          '<p><a href="#footnote-1">Jump</a> <a href="../Text/ch2.xhtml#part">Next</a></p>'
-            + '<img src="data:image/png;base64,iVBORw0KGgo=" alt="fixture">'
-            + '<img src="data:image/svg+xml,<svg/>" alt="rejected">'
-            + '<img src="https://tracker.example/pixel.gif" alt="remote">',
-        ),
+        {
+          href: 'Text/ch1.xhtml',
+          ...chapter(
+            'Links',
+            '<p><a href="#footnote">Jump</a> <a href="../Text/ch2.xhtml#footnote">Next</a>'
+              + ' <a href="https://example.test/page#topic">External</a></p>'
+              + '<p id="footnote" aria-labelledby="footnote">Footnote 1</p>'
+              + '<img src="data:image/png;base64,iVBORw0KGgo=" alt="fixture">'
+              + '<img src="blob:https://reader.test/local-image" alt="local">'
+              + '<img src="data:image/svg+xml,<svg/>" alt="rejected">'
+              + '<img src="https://tracker.example/pixel.gif" alt="remote">',
+          ),
+        },
+        {
+          href: 'Text/ch2.xhtml',
+          ...chapter('Second chapter', '<a href="#footnote">Jump</a><p id="footnote">Footnote 2</p>'),
+        },
       ],
     });
     const { root } = mountSurface();
-    classic.mount(root, options.chapters[0], options);
+    classic.mount(root, state.chapters[0], state);
     expect([...root.querySelectorAll('a')].map((link) => link.getAttribute('href'))).toEqual([
-      '#footnote-1',
-      '../Text/ch2.xhtml#part',
+      '#user-content-0-footnote',
+      'Text/ch2.xhtml#user-content-1-footnote',
+      'https://example.test/page#topic',
+      '#user-content-1-footnote',
     ]);
-    const images = [...root.querySelectorAll('img')];
-    expect(images).toHaveLength(1);
-    expect(images[0].getAttribute('src')).toBe('data:image/png;base64,iVBORw0KGgo=');
+    const target = root.querySelector('#user-content-0-footnote');
+    expect(target.getAttribute('aria-labelledby')).toBe(target.id);
+    expect(root.querySelector('#user-content-1-footnote').textContent).toBe('Footnote 2');
+    expect([...root.querySelectorAll('img')].map((image) => image.getAttribute('src'))).toEqual([
+      'data:image/png;base64,iVBORw0KGgo=',
+      'blob:https://reader.test/local-image',
+    ]);
     classic.unmount();
   });
 });
@@ -431,13 +483,28 @@ describe('bionic mount', () => {
     classic.unmount();
   });
 
-  it('renders formatted nodes directly instead of re-parsing transformed markup', async () => {
+  it('does not tear down Classic when a stale Bionic owner unmounts', async () => {
+    const { classic, bionic } = await importModes();
+    const { root } = mountSurface();
+    const options = readerState();
+    bionic.mount(root, options.chapters[0], options);
+    const classicInstance = classic.mount(root, options.chapters[0], options);
+    expect(bionic.getMounted()).toBeNull();
+    expect(bionic.unmount()).toBe(false);
+    expect(classic.getMounted()).toBe(classicInstance);
+    expect(root.textContent).toContain('The first chapter text.');
+    classic.unmount();
+  });
+
+  it('keeps known emphasis when transformed nodes pass the shared policy', async () => {
     const { classic } = await importModes();
     const options = readerState({
       chapters: [chapter('Nodes', '<p>node words here</p><p><code>node</code> literal</p>')],
     });
     const nodes = document.createElement('div');
-    nodes.innerHTML = '<p><strong class="bionic-focus">node</strong> words here</p><p><code>node</code> literal</p>';
+    nodes.innerHTML =
+      '<p><strong class="bionic-focus unwanted">node</strong> words here</p>'
+      + '<p><code>node</code> literal</p><img src="https://example.test/remote.png" alt="remote">';
     const applyTransform = vi.fn(() => ({ markup: nodes.innerHTML, nodes: nodes.childNodes }));
     const { root } = mountSurface();
     classic.mount(root, options.chapters[0], { ...options, applyTransform });
@@ -446,6 +513,8 @@ describe('bionic mount', () => {
     expect(root.querySelectorAll('#chapter-panel-0 strong.bionic-focus')).toHaveLength(1);
     expect(root.querySelector('#chapter-panel-0 code').textContent).toBe('node');
     expect(root.textContent).toContain('node words here');
+    expect(root.querySelector('img')).toBeNull();
+    expect(root.querySelector('.unwanted')).toBeNull();
     classic.unmount();
   });
 

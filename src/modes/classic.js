@@ -17,54 +17,20 @@ import { escapeHTML, sanitizeHTML } from '../utils/html.js';
 export const READER_ID = 'classic-reader';
 export const CHAPTER_PANEL_PREFIX = 'chapter-panel-';
 
-const STYLE_ELEMENT_ID = 'classic-reader-styles';
-
-const READER_STYLES = [
-  '#classic-reader{max-width:var(--reading-width,72ch);margin:0 auto;padding:2rem 1rem 7rem;',
-  'font-family:var(--font-main,serif);font-size:var(--font-size,1.05rem);',
-  'line-height:var(--line-height,1.6);color:var(--font-color,inherit);',
-  'letter-spacing:var(--letter-spacing,0);background:var(--reader-bg,transparent);display:block;}',
-  '#classic-reader p{margin:0 0 var(--paragraph-spacing,0.9rem);}',
-  '#classic-reader a{color:var(--accent,inherit);text-decoration:underline;text-underline-offset:2px;}',
-  '#classic-reader img{max-width:100%;height:auto;}',
-  '#classic-reader .bionic-focus{font-weight:var(--bionic-weight,700);}',
-  '#classic-reader.horizontal{max-width:none;width:100%;height:100%;margin:0;padding:0;overflow:hidden;}',
-  '#classic-reader.horizontal .chapter-panel{width:100%;height:100%;overflow-x:auto;overflow-y:hidden;',
-  'padding:2rem max(1rem,calc((100vw - var(--reading-width,72ch)) / 2)) 7rem;',
-  'columns:calc(min(var(--reading-width,72ch),100vw - 2rem)) auto;',
-  'column-gap:max(2rem,calc(100vw - min(var(--reading-width,72ch),100vw - 2rem)));',
-  'column-fill:auto;scrollbar-width:none;scroll-behavior:smooth;overscroll-behavior:contain;}',
-  '#classic-reader.horizontal.rtl{direction:rtl;}',
-  '#classic-reader .chapter-panel{min-width:0;}',
-  '#classic-reader .chapter-divider{height:1px;background:var(--border,currentColor);margin:2rem 0;}',
-  '#classic-reader .reader-unavailable{color:var(--text-muted,inherit);font-style:italic;}',
-  '#classic-reader .reader-text-fallback{white-space:pre-wrap;overflow-wrap:anywhere;}',
-  '.reader-area.paged{overflow:hidden;padding-bottom:0;touch-action:pan-y;}',
-  '.reader-area.paged #classic-reader{padding-bottom:0;}',
-].join('');
-
-// DOMPurify configuration for reader markup. `ADD_ATTR` keeps the language
-// tags importers emit; the shared import policy in `utils/html.js` then
-// validates links and applies the existing reader image policy.
+const BOOK_ID_PREFIX = 'user-content-';
+const BIONIC_MARKER = 'aria-readrot-bionic-focus';
 const PURIFY_CONFIG = {
-  ADD_ATTR: ['xml:lang'],
+  USE_PROFILES: { html: true },
   SANITIZE_DOM: true,
-  SANITIZE_NAMED_PROPS: true,
+  ADD_ATTR: ['xml:lang'],
+  // DOMPurify's relative-URL pattern plus the schemes admitted by the
+  // reader policy. The final allowlist admits blob URLs only on images.
+  ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|tel|blob):|[^a-z]|[-a-z+.]+(?:[^a-z+.:-]|$))/i,
 };
-
-// Elements that must never be inserted, and which of them lose their content
-// instead of being unwrapped. This scrub runs on every sanitized fragment, so
-// an injected sanitizer with a permissive config still cannot reach the DOM.
-const BLOCKED_ELEMENTS = new Set([
-  'script', 'style', 'noscript', 'template', 'iframe', 'frame', 'frameset',
-  'object', 'embed', 'applet', 'link', 'meta', 'base', 'form', 'input',
-  'textarea', 'button', 'select', 'option', 'source', 'track', 'audio',
-  'video', 'canvas', 'svg', 'math',
-]);
-const DROP_CONTENT_ELEMENTS = new Set([
-  'script', 'style', 'noscript', 'template', 'iframe', 'object', 'embed',
-  'applet', 'svg', 'math', 'form', 'select', 'option', 'textarea', 'canvas',
-]);
+const ID_REFERENCE_ATTRIBUTES = [
+  'headers', 'aria-activedescendant', 'aria-controls', 'aria-describedby',
+  'aria-details', 'aria-errormessage', 'aria-flowto', 'aria-labelledby', 'aria-owns',
+];
 
 /** The active mounted instance (the reader mounts one Classic surface). */
 let active = null;
@@ -112,95 +78,120 @@ function resolveDOMPurify(options) {
   return candidates.find((candidate) => typeof candidate?.sanitize === 'function') || null;
 }
 
-/**
- * Defence-in-depth scrub for sanitized markup: removes elements that must
- * never be inserted (active elements lose their content rather than being
- * unwrapped) and inline event handlers.
- */
-export function scrubReaderMarkup(markup) {
+function parseInertMarkup(markup) {
   const template = document.createElement('template');
   template.innerHTML = markup;
-  for (const element of [...template.content.querySelectorAll('*')]) {
-    const tag = element.localName?.toLowerCase() || '';
-    if (BLOCKED_ELEMENTS.has(tag)) {
-      if (DROP_CONTENT_ELEMENTS.has(tag)) {
-        element.remove();
-      } else if (element.parentNode) {
-        element.replaceWith(...element.childNodes);
-      }
+  return template;
+}
+
+/** Enforce the shared reader URL and element policy on all sanitizer output. */
+export function scrubReaderMarkup(markup, preserveEmphasis = false) {
+  const prepared = parseInertMarkup(markup);
+  prepared.content.querySelectorAll('[' + BIONIC_MARKER + ']').forEach((element) => {
+    element.removeAttribute(BIONIC_MARKER);
+  });
+  if (preserveEmphasis) {
+    for (const focus of prepared.content.querySelectorAll('strong.bionic-focus')) {
+      focus.setAttribute(BIONIC_MARKER, '');
+    }
+  }
+
+  const safe = parseInertMarkup(sanitizeHTML(prepared.innerHTML));
+  for (const image of safe.content.querySelectorAll('img:not([src])')) {
+    image.remove();
+  }
+  for (const focus of safe.content.querySelectorAll('strong[' + BIONIC_MARKER + ']')) {
+    focus.removeAttribute(BIONIC_MARKER);
+    focus.classList.add('bionic-focus');
+  }
+  return safe.innerHTML;
+}
+
+const BOOK_PATH_BASE = 'https://readrot-book.invalid/';
+
+function bookPath(href, base = BOOK_PATH_BASE) {
+  try {
+    const url = new URL(href, base);
+    return url.href.startsWith(BOOK_PATH_BASE) ? url.pathname : null;
+  } catch (_error) {
+    return null;
+  }
+}
+
+function bookFragment(index, fragment) {
+  return BOOK_ID_PREFIX + index + '-' + fragment;
+}
+
+/**
+ * Scope IDs per chapter and use the same names for internal references.
+ * Ordinary external links stay equal to the publisher's link.
+ */
+function scopeChapterAnchors(markup, chapterIndex = 0, chapters = []) {
+  const template = parseInertMarkup(markup);
+  for (const target of template.content.querySelectorAll('[id]')) {
+    target.id = bookFragment(chapterIndex, target.id);
+  }
+  for (const link of template.content.querySelectorAll('a[href]')) {
+    const href = link.getAttribute('href');
+    const hash = href.indexOf('#');
+    if (hash < 0 || hash === href.length - 1) continue;
+
+    const path = href.slice(0, hash);
+    const fragment = href.slice(hash + 1);
+    if (!path) {
+      link.setAttribute('href', '#' + bookFragment(chapterIndex, fragment));
       continue;
     }
-    for (const attribute of [...element.attributes]) {
-      const name = attribute.name.toLowerCase();
-      if (name.startsWith('on') || name === 'srcset' || name === 'formaction') {
-        element.removeAttribute(attribute.name);
-      }
+
+    if (/^(?:[a-z][a-z0-9+.-]*:|[/\\]{2})/i.test(path)) continue;
+    const chapterPath = bookPath(chapters[chapterIndex]?.href || '');
+    const base = chapterPath ? BOOK_PATH_BASE + chapterPath.slice(1) : BOOK_PATH_BASE;
+    const targetPath = bookPath(path, base);
+    if (!targetPath) continue;
+    const targetIndex = chapters.findIndex((chapter) => chapter?.href && bookPath(chapter.href) === targetPath);
+    if (targetIndex !== -1) {
+      link.setAttribute('href', chapters[targetIndex].href + '#' + bookFragment(targetIndex, fragment));
     }
-    // Never emit an active URL, even when an injected sanitizer missed it.
-    for (const name of ['href', 'src', 'cite', 'action', 'poster', 'background']) {
-      const value = element.getAttribute(name);
-      // `data:` is only ever allowed for raster images, below.
-      const compact = value === null ? '' : value.replace(/\s/g, '');
-      const unsafe = /(?:javascript|vbscript|data)\s*:/i.test(compact)
-        && !(name === 'src' && tag === 'img' && /^data:image\/(?:png|jpe?g|gif|webp|avif);base64,/i.test(compact));
-      if (unsafe) {
-        element.removeAttribute(name);
+  }
+  for (const attribute of ID_REFERENCE_ATTRIBUTES) {
+    for (const element of template.content.querySelectorAll('[' + attribute + ']')) {
+      const ids = element.getAttribute(attribute).trim();
+      if (ids) {
+        element.setAttribute(attribute, ids.split(/\s+/).map((id) => bookFragment(chapterIndex, id)).join(' '));
       }
-    }
-    if (tag === 'img' && !element.getAttribute('src')) {
-      // An image without a src carries no content and only an alt string.
-      element.remove();
     }
   }
   return template.innerHTML;
 }
 
-/**
- * DOMPurify-backed sanitizer that also applies the shared import policy.
- * Returns sanitized markup, or `null` when no sanitizer is supplied.
- */
+/** DOMPurify-backed gate. The output must still pass the shared policy. */
 export function createSanitizer(purifier) {
   if (typeof purifier?.sanitize !== 'function') {
     return null;
   }
-  return function sanitizeMarkup(markup) {
-    const once = purifier.sanitize(markup, PURIFY_CONFIG);
-    const scrubbed = scrubReaderMarkup(typeof once === 'string' ? once : '');
-    return sanitizeHTML(scrubbed, {});
-  };
+  return (markup) => purifier.sanitize(markup, PURIFY_CONFIG);
 }
 
-/**
- * Sanitize untrusted HTML before insertion.
- *
- * - Returns sanitized markup for safe content.
- * - Returns `''` when no sanitizer is available (fail closed) or the markup
- *   cannot be displayed.
- * - Never throws.
- *
- * A DOMPurify-compatible instance can be injected through `options.DOMPurify`
- * or a sanitize function on `options.sanitizeHTML`; otherwise the global
- * DOMPurify loaded by the page is used. The shared import policy in
- * `utils/html.js` validates links and applies the existing image policy (no
- * remote images; blob and base64 raster images only) to sanitized output.
- */
-export function sanitizeForInsertion(html, options = {}) {
+function cleanMarkup(html, options, preserveEmphasis = false) {
   if (typeof html !== 'string' || !html.trim() || !hasDOM()) {
     return '';
   }
-  const config = asObject(options);
-  const sanitize = typeof config.sanitizeHTML === 'function'
-    ? config.sanitizeHTML
-    : createSanitizer(config.DOMPurify || resolveDOMPurify(config));
-  if (!sanitize) {
+  const sanitize = options.sanitizeHTML ?? createSanitizer(resolveDOMPurify(options));
+  if (typeof sanitize !== 'function') {
     return '';
   }
   try {
     const cleaned = sanitize(html);
-    return typeof cleaned === 'string' ? scrubReaderMarkup(cleaned) : '';
+    return typeof cleaned === 'string' ? scrubReaderMarkup(cleaned, preserveEmphasis) : '';
   } catch (_error) {
     return '';
   }
+}
+
+/** Returns chapter markup safe for insertion, or an empty string on failure. */
+export function sanitizeForInsertion(html, options = {}) {
+  const safe = cleanMarkup(html, asObject(options));
+  return safe ? scopeChapterAnchors(safe) : '';
 }
 
 /* ------------------------------------------------------------------------- */
@@ -242,9 +233,8 @@ function chapterIndices(state) {
  * Apply the active mode's transforms to sanitized chapter markup: the injected
  * `applyTransform`, or Bionic's `state.bionic.apply` in Bionic mode.
  *
- * A transform may return markup, or `{ markup, nodes }` with the transformed
- * DOM itself; the nodes are moved into place by the renderer so formatted
- * content never has to survive a second parse.
+ * A transform may return markup or detached nodes. Both forms go through
+ * the same sanitizer and reader policy before insertion.
  */
 export function applyModeTransforms(markup, state = readerState) {
   const transform =
@@ -294,18 +284,14 @@ export function getChapterHTML(index, includeHeading, state = null) {
   const withHeading = includeHeading ?? includeHeadings(source);
   const raw = String(chapter.content ?? chapter.originalContent ?? '');
   const options = sanitizerOptions(source);
+  const safe = cleanMarkup(raw, options);
   let body = '';
-  if (hasSanitizer(source)) {
-    const safe = sanitizeForInsertion(raw, options);
-    // Mode transforms run on sanitized markup only; their output is sanitized
-    // again in its own parse, and raw originals are never inserted. Formatted
-    // DOM returned by the transform is re-scrubbed and moved in directly.
-    const transformed = safe ? applyModeTransforms(safe, source) : { markup: '', nodes: null };
-    if (transformed.nodes) {
-      body = scrubNodesForInsertion(transformed.nodes);
-    } else if (transformed.markup) {
-      body = sanitizeForInsertion(transformed.markup, options);
-    }
+  if (safe) {
+    const transformed = applyModeTransforms(safe, source);
+    const markup = transformed.nodes ? serializeNodes(transformed.nodes) : transformed.markup;
+    // Transform output must pass the same policy regardless of its type.
+    const checked = markup === safe ? safe : cleanMarkup(markup, options, true);
+    body = scopeChapterAnchors(checked || safe, chapterIndex, source.chapters);
   }
   if (!body) {
     // Fail closed: escaped plain text, built as DOM nodes rather than parsed,
@@ -325,35 +311,11 @@ function transformNodes(nodes) {
   return nodes && nodes.nodeType ? nodes : null;
 }
 
-/** Markup of detached nodes: the browser's own serialization, no parse. */
+/** Serialize detached nodes in an inert template, including text nodes. */
 function serializeNodes(nodes) {
-  if (!hasDOM()) {
-    return '';
-  }
-  if (nodes.nodeType) {
-    return nodes.outerHTML ?? nodes.textContent ?? '';
-  }
-  const holder = document.createElement('div');
-  holder.append(...nodes);
+  const holder = document.createElement('template');
+  holder.content.append(...(nodes.nodeType ? [nodes] : [...nodes]));
   return holder.innerHTML;
-}
-
-/**
- * Serialize formatted DOM nodes and pass them through the sanitizer-gate
- * scrub. Only the browser's own serialization is involved, so nothing the
- * sanitizer already allowed is dropped by a further parse.
- */
-function scrubNodesForInsertion(nodes) {
-  const markup = serializeNodes(nodes);
-  return markup ? scrubReaderMarkup(markup) : '';
-}
-
-function hasSanitizer(state) {
-  return Boolean(
-    typeof state?.sanitizeHTML === 'function'
-    || (state?.DOMPurify && typeof state.DOMPurify.sanitize === 'function')
-    || resolveDOMPurify({}),
-  );
 }
 
 function textFallbackMarkup(raw) {
@@ -740,19 +702,10 @@ function stateForMount(chapter, options) {
   return state;
 }
 
-function ensureStyles() {
-  if (!document.getElementById(STYLE_ELEMENT_ID)) {
-    const style = document.createElement('style');
-    style.id = STYLE_ELEMENT_ID;
-    style.textContent = READER_STYLES;
-    document.head?.appendChild(style);
-  }
-}
-
 function bindInstanceEvents(instance) {
   const { root, area } = instance;
   let frame = null;
-  const schedule = (callback) => () => {
+  const schedule = (callback) => (target) => {
     if (typeof requestAnimationFrame !== 'function') {
       return;
     }
@@ -762,32 +715,38 @@ function bindInstanceEvents(instance) {
     frame = requestAnimationFrame(() => {
       frame = null;
       if (active === instance) {
-        callback();
+        callback(target);
       }
     });
   };
 
   instance.cleanup = [];
+  const updateScroll = schedule((target) => {
+    const state = instance.state;
+    if (isPaged(state)) {
+      if (target !== pagedPanelFor(root)) return;
+      if (isContinuous(state)) setChapter(activeChapterFromPagedOffset(root, state));
+      snapPagedPanel(root, state);
+    } else {
+      if (target !== area) return;
+      if (isContinuous(state)) setChapter(activeChapterFromScroll(root, state));
+    }
+    instance.options.onScroll?.(root, target, state);
+  });
+  const onPanelScroll = (event) => {
+    if (event.target === pagedPanelFor(root)) updateScroll(event.target);
+  };
+  // Capturing reaches the inner non-bubbling scroll event and survives a
+  // chapter change that replaces the panel.
+  root.addEventListener('scroll', onPanelScroll, { capture: true, passive: true });
+  instance.cleanup.push(() => root.removeEventListener('scroll', onPanelScroll, true));
+
   if (area) {
-    const onScroll = schedule(() => {
-      const state = instance.state;
-      if (!state) {
-        return;
-      }
-      if (isPaged(state)) {
-        if (isContinuous(state)) {
-          setChapter(activeChapterFromPagedOffset(root, state));
-        }
-        snapPagedPanel(root, state);
-      } else {
-        setChapter(activeChapterFromScroll(root, state));
-      }
-      if (typeof instance.options.onScroll === 'function') {
-        instance.options.onScroll(root, area, state);
-      }
-    });
-    area.addEventListener('scroll', onScroll, { passive: true });
-    instance.cleanup.push(() => area.removeEventListener('scroll', onScroll));
+    const onAreaScroll = () => {
+      if (!isPaged(instance.state)) updateScroll(area);
+    };
+    area.addEventListener('scroll', onAreaScroll, { passive: true });
+    instance.cleanup.push(() => area.removeEventListener('scroll', onAreaScroll));
 
     let touchX = 0;
     let touchY = 0;
@@ -856,8 +815,6 @@ export function mount(container, chapter, state = {}) {
   if (active) {
     unmount();
   }
-  ensureStyles();
-
   const readerStateForMount = stateForMount(chapter, options);
   const area = readerAreaFor(root);
   const restore = options.scrollTop ?? area?.scrollTop;
@@ -867,7 +824,6 @@ export function mount(container, chapter, state = {}) {
     options,
     state: readerStateForMount,
     restoreScroll: Number(restore) || 0,
-    pagedPanel: null,
     cleanup: [],
   };
   active = instance;

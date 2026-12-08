@@ -146,8 +146,8 @@ export function applyBionicFormatting(html) {
 
 /**
  * Reader-facing transform. It returns `{ markup, nodes }`: the formatted
- * markup, and the formatted DOM itself so the renderer can move it into place
- * without a further re-parse (text content is therefore never lost).
+ * markup and the detached nodes. The reader applies its insertion policy
+ * while preserving the known Bionic emphasis class.
  */
 export function formatMarkup(html) {
   if (!html || typeof html !== 'string' || !hasDOM()) {
@@ -185,28 +185,23 @@ export function mount(container, chapter, state = {}) {
 
 /** Idempotent: unmounts the Bionic reader if one is mounted. */
 export function unmount() {
-  if (!mounted) {
-    return false;
-  }
+  const instance = mounted;
   mounted = null;
-  if (getClassicMounted()) {
-    return unmountClassic();
-  }
-  return false;
+  return Boolean(instance && getClassicMounted() === instance && unmountClassic());
 }
 
 /** The mounted Bionic instance, or null. */
 export function getMounted() {
-  return mounted;
+  return getClassicMounted() === mounted ? mounted : null;
 }
 
 /** Re-render the mounted Bionic reader (e.g. after a setting change). */
 export function render(readerState = null) {
-  if (!mounted) {
+  const instance = getMounted();
+  if (!instance) {
     return null;
   }
-  const target = mounted.root;
-  return renderClassicReader(target, readerState || mounted.state, {
+  return renderClassicReader(instance.root, readerState || instance.state, {
     bodyClass: 'bionic',
   });
 }
