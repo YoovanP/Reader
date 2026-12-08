@@ -44,7 +44,7 @@
 
         <div class="setting-row inline">
           <label for="theme-select">Theme</label>
-          <$2 data-setting="theme-select" id="theme-select">
+          <select data-setting="theme" id="theme-select">
             <option value="dark">Dark</option>
             <option value="light">Light</option>
           </select>
@@ -52,7 +52,7 @@
 
         <div class="setting-row inline">
           <label for="font-family">Reading Font</label>
-          <$2 data-setting="font-family" id="font-family">
+          <select data-setting="fontFamily" id="font-family">
             <option value="Lora">Lora</option>
             <option value="Georgia">Georgia</option>
             <option value="Times New Roman">Times New Roman</option>
@@ -63,57 +63,57 @@
 
         <div class="setting-row inline">
           <label for="font-size">Font Size</label>
-          <$2 data-setting="font-size" type="number" id="font-size" min="12" max="72" value="18">
+          <input data-setting="fontSize" type="number" id="font-size" min="12" max="72" value="18">
         </div>
 
         <div class="setting-row">
           <label for="line-height">Line Height</label>
-          <$2 data-setting="line-height" type="range" id="line-height" min="1.2" max="2.8" step="0.1" value="1.8">
+          <input data-setting="lineHeight" type="range" id="line-height" min="1.2" max="2.8" step="0.1" value="1.8">
         </div>
 
         <div class="setting-row">
           <label for="reading-width">Reading Width</label>
-          <$2 data-setting="reading-width" type="range" id="reading-width" min="460" max="1100" step="20" value="680">
+          <input data-setting="readingWidth" type="range" id="reading-width" min="460" max="1100" step="20" value="680">
         </div>
 
         <div class="setting-row">
           <label for="letter-spacing">Letter Spacing</label>
-          <$2 data-setting="letter-spacing" type="range" id="letter-spacing" min="-0.5" max="3" step="0.1" value="0">
+          <input data-setting="letterSpacing" type="range" id="letter-spacing" min="-0.5" max="3" step="0.1" value="0">
         </div>
 
         <div class="setting-row">
           <label for="paragraph-spacing">Paragraph Spacing</label>
-          <$2 data-setting="paragraph-spacing" type="range" id="paragraph-spacing" min="0.3" max="2.5" step="0.1" value="1">
+          <input data-setting="paragraphSpacing" type="range" id="paragraph-spacing" min="0.3" max="2.5" step="0.1" value="1">
         </div>
 
         <div class="setting-row">
           <label for="bold-weight">Bold Weight</label>
-          <$2 data-setting="bold-weight" type="range" id="bold-weight" min="100" max="900" step="100" value="600">
+          <input data-setting="boldWeight" type="range" id="bold-weight" min="100" max="900" step="100" value="600">
         </div>
 
         <div class="setting-row">
           <label for="bionic-weight">Bionic Bold Weight</label>
-          <$2 data-setting="bionic-weight" type="range" id="bionic-weight" min="100" max="900" step="100" value="700">
+          <input data-setting="bionicWeight" type="range" id="bionic-weight" min="100" max="900" step="100" value="700">
         </div>
 
         <div class="setting-row">
           <label for="font-color">Font Color</label>
-          <$2 data-setting="font-color" type="color" id="font-color" value="#e8e2d9">
+          <input data-setting="fontColor" type="color" id="font-color" value="#e8e2d9">
         </div>
 
         <div class="setting-row">
           <label for="bg-color">Reader Background</label>
-          <$2 data-setting="bg-color" type="color" id="bg-color" value="#101010">
+          <input data-setting="readerBg" type="color" id="bg-color" value="#101010">
         </div>
 
         <div class="setting-row">
           <label for="accent-color">Accent Color</label>
-          <$2 data-setting="accent-color" type="color" id="accent-color" value="#c8a96e">
+          <input data-setting="accentColor" type="color" id="accent-color" value="#c8a96e">
         </div>
 
         <div class="setting-row inline">
           <label for="traversal-mode">Traversal</label>
-          <$2 data-setting="traversal-mode" id="traversal-mode">
+          <select data-setting="traversalMode" id="traversal-mode">
             <option value="scroll">Scrolling</option>
             <option value="ltr">Left to Right</option>
             <option value="rtl">Right to Left</option>
@@ -122,7 +122,7 @@
 
         <div class="setting-row inline">
           <label for="chapter-mode">Chapter Handling</label>
-          <$2 data-setting="chapter-mode" id="chapter-mode">
+          <select data-setting="chapterMode" id="chapter-mode">
             <option value="divided">Divided</option>
             <option value="continuous">Continuous</option>
           </select>
@@ -130,17 +130,17 @@
 
         <div class="setting-row inline">
           <label for="hide-toolbar-setting">Hide Top Bar</label>
-          <$2 data-setting="hide-toolbar-setting" type="checkbox" id="hide-toolbar-setting">
+          <input data-setting="hideToolbar" type="checkbox" id="hide-toolbar-setting">
         </div>
 
         <div class="setting-row inline">
           <label for="keep-awake-setting">Keep Screen Awake</label>
-          <$2 data-setting="keep-awake-setting" type="checkbox" id="keep-awake-setting">
+          <input data-setting="keepAwake" type="checkbox" id="keep-awake-setting">
         </div>
 
         <div class="setting-row inline">
           <label for="history-enabled-setting">Enable History</label>
-          <$2 data-setting="history-enabled-setting" type="checkbox" id="history-enabled-setting">
+          <input data-setting="historyEnabled" type="checkbox" id="history-enabled-setting">
         </div>
 
         <div class="row-group">
@@ -243,7 +243,7 @@
         <div id="progress-bar"></div>
       </div>
 
-      <div id="tts-controls" hidden aria-label="Read aloud">
+      <div id="tts-controls" role="group" hidden aria-label="Read aloud">
         <button id="tts-play" type="button" aria-label="Start reading aloud">Read aloud</button>
         <button id="tts-pause" type="button" aria-label="Pause reading aloud">Pause</button>
         <button id="tts-stop" type="button" aria-label="Stop reading aloud">Stop</button>
