@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_MODELS,
   MAX_PART_CHARS,
+  STREAM_IDLE_TIMEOUT_MS,
   SlopifyError,
   isSlopifyFailure,
   splitChapter,
@@ -531,6 +532,34 @@ describe('streamSlopify abort and supersession', () => {
     expect(firstInit.signal.aborted).toBe(true);
   });
 
+  it('discards a settled read if cancellation precedes its continuation', async () => {
+    const controller = new AbortController();
+    const reader = {
+      read() {
+        queueMicrotask(() => queueMicrotask(() => controller.abort()));
+        return Promise.resolve({
+          done: false,
+          value: encoder.encode(sseFrame(openAIChunk('Text from the previous chapter'))),
+        });
+      },
+      cancel: vi.fn(),
+      releaseLock: vi.fn(),
+    };
+    const onChunk = vi.fn();
+    await expect(
+      streamSlopify({
+        provider: 'openai',
+        text: PROMPT,
+        getKey: keyFor(),
+        fetchImpl: async () => ({ ok: true, body: { getReader: () => reader } }),
+        signal: controller.signal,
+        onChunk,
+      }),
+    ).rejects.toMatchObject({ code: 'ABORTED', provider: 'openai' });
+    expect(onChunk.mock.calls).toEqual([['', { provider: 'openai', status: 'stopped' }]]);
+    expect(reader.cancel).toHaveBeenCalledOnce();
+  });
+
   it('rejects with ABORTED before calling fetch when the signal is already aborted', async () => {
     const fetchImpl = vi.fn();
     const controller = new AbortController();
@@ -739,6 +768,93 @@ describe('streamSlopify error normalization', () => {
         fetchImpl: second.fetchImpl,
       }),
     ).rejects.toMatchObject({ code: 'EMPTY_RESPONSE' });
+  });
+
+  it.each([
+    ['openai', 'content_filter', 'BLOCKED'],
+    ['openrouter', 'error', 'SERVER'],
+  ])('reports failed %s completion status %s', async (provider, finishReason, code) => {
+    const body = controlledBody();
+    const { fetchImpl } = streamingFetch([body]);
+    const onChunk = vi.fn();
+    body.push(sseFrame(openAIChunk('Partial', finishReason)) + sseFrame('[DONE]'));
+    body.close();
+    await expect(
+      streamSlopify({
+        provider,
+        text: PROMPT,
+        getKey: keyFor(),
+        fetchImpl,
+        onChunk,
+      }),
+    ).rejects.toMatchObject({ code, provider });
+    expect(onChunk.mock.calls.map(([, info]) => info.status)).toEqual(['chunk']);
+  });
+
+  it('stops before requesting more parts after an empty part', async () => {
+    const empty = controlledBody();
+    const next = controlledBody();
+    const { fetchImpl } = streamingFetch([empty, next]);
+    empty.push(sseFrame(openAIChunk('', 'stop')) + sseFrame('[DONE]'));
+    empty.close();
+    next.push(sseFrame(openAIChunk('Part two', 'stop')) + sseFrame('[DONE]'));
+    next.close();
+    const onChunk = vi.fn();
+    await expect(
+      streamSlopify({
+        provider: 'openai',
+        text: 'Chapter text. '.repeat(50),
+        maxChunkChars: 200,
+        getKey: keyFor(),
+        fetchImpl,
+        onChunk,
+      }),
+    ).rejects.toMatchObject({ code: 'EMPTY_RESPONSE', provider: 'openai' });
+    expect(fetchImpl).toHaveBeenCalledOnce();
+    expect(onChunk).not.toHaveBeenCalled();
+  });
+
+  it('reports a provider-specific idle timeout and releases the reader', async () => {
+    vi.useFakeTimers();
+    try {
+      const reader = {
+        read: vi.fn(() => new Promise(() => {})),
+        cancel: vi.fn(),
+        releaseLock: vi.fn(),
+      };
+      const outcome = streamSlopify({
+        provider: 'openrouter',
+        text: PROMPT,
+        getKey: keyFor(),
+        fetchImpl: async () => ({ ok: true, body: { getReader: () => reader } }),
+      }).catch((error) => error);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(reader.read).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(STREAM_IDLE_TIMEOUT_MS);
+      expect(await outcome).toMatchObject({
+        code: 'STREAM_IDLE',
+        provider: 'openrouter',
+        retryable: true,
+      });
+      expect(reader.cancel).toHaveBeenCalledOnce();
+      expect(reader.releaseLock).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('uses static provider messages even if an injected transport throws a SlopifyError', async () => {
+    const secret = 'synthetic-key';
+    const error = await streamSlopify({
+      provider: 'openai',
+      text: PROMPT,
+      getKey: () => secret,
+      fetchImpl: async () => {
+        throw new SlopifyError('SERVER', secret);
+      },
+    }).catch((error) => error);
+    expect(error).toMatchObject({ code: 'SERVER', provider: 'openai' });
+    expect(error.message).not.toContain(secret);
   });
 
   it('validates provider, model and text', async () => {

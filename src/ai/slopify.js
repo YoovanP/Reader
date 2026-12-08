@@ -73,6 +73,7 @@ const ERROR_MESSAGES = Object.freeze({
   EMPTY_RESPONSE: 'The provider returned no text.',
   BAD_RESPONSE: 'The provider returned an unreadable response.',
   INCOMPLETE: 'The provider ended the stream before the chapter was finished.',
+  BLOCKED: 'The provider stopped the rewrite for the chapter text.',
   ABORTED: 'The rewrite was stopped.',
   INTERNAL: 'The rewrite could not be completed.',
 });
@@ -328,9 +329,7 @@ function applyGeminiEvent(event, state) {
   }
   const blockReason = event.promptFeedback?.blockReason;
   if (blockReason) {
-    throw new SlopifyError('INVALID_REQUEST', 'The provider blocked the chapter text.', {
-      provider: 'gemini',
-    });
+    throw new SlopifyError('BLOCKED', ERROR_MESSAGES.BLOCKED, { provider: 'gemini' });
   }
   const candidate = Array.isArray(event.candidates) ? event.candidates[0] : null;
   if (!candidate) return;
@@ -353,13 +352,18 @@ function applyChatEvent(event, state) {
   const content = choice?.delta?.content;
   if (typeof content === 'string' && content) state.emit(content);
   const finish = choice?.finish_reason;
-  if (finish === 'error') return;
   if (finish && finish !== 'null') {
     state.finishReason = finish;
   }
 }
 
-const BLOCKED_FINISH_REASONS = new Set(['SAFETY', 'RECITATION', 'BLOCKLIST', 'PROHIBITED_CONTENT']);
+const BLOCKED_FINISH_REASONS = new Set([
+  'content_filter',
+  'SAFETY',
+  'RECITATION',
+  'BLOCKLIST',
+  'PROHIBITED_CONTENT',
+]);
 const TRUNCATED_FINISH_REASONS = new Set(['length', 'MAX_TOKENS', 'LENGTH']);
 
 function providerError(provider, status, body) {
@@ -390,7 +394,7 @@ function providerError(provider, status, body) {
   });
 }
 
-function withTimeout(promise, ms, onTimeout, signal) {
+function withTimeout(promise, ms, { provider, signal, code = 'TIMEOUT', onTimeout }) {
   return new Promise((resolve, reject) => {
     let settled = false;
     const finish = (settle, value) => {
@@ -400,10 +404,11 @@ function withTimeout(promise, ms, onTimeout, signal) {
       signal?.removeEventListener('abort', onAbort);
       settle(value);
     };
-    const onAbort = () => finish(reject, new SlopifyError('ABORTED', ERROR_MESSAGES.ABORTED));
+    const onAbort = () =>
+      finish(reject, new SlopifyError('ABORTED', ERROR_MESSAGES.ABORTED, { provider }));
     const timer = setTimeout(() => {
-      finish(reject, new SlopifyError('TIMEOUT', ERROR_MESSAGES.TIMEOUT, { retryable: true }));
-      onTimeout();
+      finish(reject, new SlopifyError(code, ERROR_MESSAGES[code], { provider, retryable: true }));
+      onTimeout?.();
     }, ms);
 
     promise.then(
@@ -416,7 +421,13 @@ function withTimeout(promise, ms, onTimeout, signal) {
 }
 
 function normalizeThrown(error, provider, signal, controller, teardownCode = 'TIMEOUT') {
-  if (error instanceof SlopifyError) return error;
+  if (error instanceof SlopifyError && Object.hasOwn(ERROR_MESSAGES, error.code)) {
+    return new SlopifyError(error.code, ERROR_MESSAGES[error.code], {
+      provider,
+      status: Number.isInteger(error.status) ? error.status : null,
+      retryable: error.retryable === true,
+    });
+  }
   // The fetch was aborted by the caller even if the stream surfaced it as a
   // generic TypeError before our own abort checks ran.
   if (signal?.aborted) {
@@ -456,7 +467,6 @@ async function requestPart({
   }
 
   const controller = new AbortController();
-  let timedOut = false;
   const forwardAbort = () => controller.abort(signal?.reason);
   if (signal?.aborted) controller.abort(signal.reason);
   signal?.addEventListener?.('abort', forwardAbort, { once: true });
@@ -484,18 +494,11 @@ async function requestPart({
         }),
       ),
       REQUEST_TIMEOUT_MS,
-      () => {
-        timedOut = true;
-        controller.abort();
-      },
-      signal,
+      { provider, signal, onTimeout: () => controller.abort() },
     );
   } catch (error) {
     signal?.removeEventListener?.('abort', forwardAbort);
     controller.abort();
-    if (timedOut) {
-      throw new SlopifyError('TIMEOUT', ERROR_MESSAGES.TIMEOUT, { provider, retryable: true });
-    }
     throw normalizeThrown(error, provider, signal);
   }
 
@@ -526,31 +529,22 @@ async function requestPart({
   };
   const sse = createSSEProcessor((data) => applyEvent(data, provider, state));
   const decoder = new TextDecoder('utf-8');
-  let timedOutReading = false;
 
   try {
     for (;;) {
       throwIfAborted(signal, provider);
-      if (timedOutReading) {
-        throw new SlopifyError('STREAM_IDLE', ERROR_MESSAGES.STREAM_IDLE, {
-          provider,
-          retryable: true,
-        });
-      }
       let read;
       try {
-        read = await withTimeout(
-          reader.read(),
-          STREAM_IDLE_TIMEOUT_MS,
-          () => {
-            timedOutReading = true;
-            controller.abort();
-          },
+        read = await withTimeout(reader.read(), STREAM_IDLE_TIMEOUT_MS, {
+          provider,
           signal,
-        );
+          code: 'STREAM_IDLE',
+          onTimeout: () => controller.abort(),
+        });
       } catch (error) {
         throw normalizeThrown(error, provider, signal, controller, 'STREAM_IDLE');
       }
+      throwIfAborted(signal, provider);
       if (read.done) {
         sse.push(decoder.decode());
         sse.flush();
@@ -586,12 +580,16 @@ async function requestPart({
 
   const finishReason = state.finishReason;
   if (finishReason && BLOCKED_FINISH_REASONS.has(finishReason)) {
-    throw new SlopifyError('BLOCKED', 'The provider stopped the rewrite for the chapter text.', {
-      provider,
-    });
+    throw new SlopifyError('BLOCKED', ERROR_MESSAGES.BLOCKED, { provider });
   }
   if (finishReason && TRUNCATED_FINISH_REASONS.has(finishReason)) {
     throw new SlopifyError('INCOMPLETE', ERROR_MESSAGES.INCOMPLETE, { provider });
+  }
+  if (finishReason === 'error') {
+    throw new SlopifyError('SERVER', ERROR_MESSAGES.SERVER, { provider, retryable: true });
+  }
+  if (!state.text.trim()) {
+    throw new SlopifyError('EMPTY_RESPONSE', ERROR_MESSAGES.EMPTY_RESPONSE, { provider });
   }
   return state.text;
 }
@@ -608,7 +606,8 @@ async function requestPart({
  *   Incremental delivery. `text` is always the full output so far: `chunk` as
  *   text streams in, `part` when a bounded request part completes, then `done`.
  *   Exactly one `stopped` follows every abort, and nothing follows it. Calls
- *   are synchronous, so a consumer that aborts here stops output immediately.
+ *   are synchronous, so a consumer that aborts before 'done' stops output
+ *   immediately. 'done' means the rewrite is already complete.
  * @param {(provider: string) => (string|null|{key?: string}|Promise<string|null|{key?: string}>)} options.getKey
  * @param {typeof fetch} [options.fetchImpl]
  * @param {number} [options.maxChunkChars]
@@ -670,8 +669,7 @@ export async function streamSlopify({
       const key = await withTimeout(
         Promise.resolve().then(() => getKey(provider)),
         REQUEST_TIMEOUT_MS,
-        () => {},
-        signal,
+        { provider, signal },
       );
       credential = credentialFromKey(key);
     } catch (error) {
@@ -707,9 +705,6 @@ export async function streamSlopify({
     }
 
     throwIfAborted(signal, provider);
-    if (!full.trim()) {
-      throw new SlopifyError('EMPTY_RESPONSE', ERROR_MESSAGES.EMPTY_RESPONSE, { provider });
-    }
     notify(full, 'done');
     return full;
   } catch (error) {
