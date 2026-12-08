@@ -389,8 +389,18 @@ export function init(rootEl, context = {}) {
   }
 
   function scrollToId(id) {
-    const target = byId(id) || root?.querySelector?.(`.chapter-panel [id="${id}"]`);
-    target?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+    const area = readerArea();
+    if (!area) return;
+    let decoded = id;
+    try {
+      decoded = decodeURIComponent(id);
+    } catch (_error) {
+      // A book may use a literal percent sign in its id.
+    }
+    const target = doc.getElementById(decoded) || doc.getElementById(id);
+    if (area.contains(target)) {
+      target.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+    }
   }
 
   /**
@@ -570,7 +580,7 @@ export function init(rootEl, context = {}) {
   }
 
   function goToHref(href) {
-    if (!href) {
+    if (!href || /^(?:[a-z][a-z0-9+.-]*:|[/\\]{2})/i.test(href)) {
       return false;
     }
     if (href.startsWith('#')) {
