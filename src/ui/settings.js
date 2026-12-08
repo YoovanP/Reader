@@ -1,10 +1,6 @@
-import {
-  AppState,
-  DEFAULT_SETTINGS,
-  applySettingsToDOM,
-  saveSettings,
-} from '../utils/storage.js';
+import { AppState, DEFAULT_SETTINGS, applySettingsToDOM, saveSettings } from '../utils/storage.js';
 import { createNode, findElement, queryRoot, viewOf } from './dom.js';
+import { confirmInline } from './inline-confirm.js';
 
 let settingsDirty = false;
 
@@ -53,9 +49,27 @@ const BACKUP_CONTROLS = Object.freeze([
 ]);
 
 const BYOK_CONTROLS = Object.freeze([
-  { provider: 'gemini', label: 'Gemini API Key', inputId: 'byok-key-gemini', saveId: 'byok-save-gemini', clearId: 'byok-clear-gemini' },
-  { provider: 'openai', label: 'OpenAI API Key', inputId: 'byok-key-openai', saveId: 'byok-save-openai', clearId: 'byok-clear-openai' },
-  { provider: 'openrouter', label: 'OpenRouter API Key', inputId: 'byok-key-openrouter', saveId: 'byok-save-openrouter', clearId: 'byok-clear-openrouter' },
+  {
+    provider: 'gemini',
+    label: 'Gemini API Key',
+    inputId: 'byok-key-gemini',
+    saveId: 'byok-save-gemini',
+    clearId: 'byok-clear-gemini',
+  },
+  {
+    provider: 'openai',
+    label: 'OpenAI API Key',
+    inputId: 'byok-key-openai',
+    saveId: 'byok-save-openai',
+    clearId: 'byok-clear-openai',
+  },
+  {
+    provider: 'openrouter',
+    label: 'OpenRouter API Key',
+    inputId: 'byok-key-openrouter',
+    saveId: 'byok-save-openrouter',
+    clearId: 'byok-clear-openrouter',
+  },
 ]);
 
 function isCompactLayout(view = typeof window === 'undefined' ? null : window) {
@@ -131,6 +145,8 @@ export function init(rootEl, context = {}) {
   const disposers = [];
   const createdIds = new Set();
   let disposed = false;
+  let backupConfirm = null;
+  let finishBackupPick = null;
 
   const on = (target, type, handler, options) => {
     if (!target?.addEventListener) {
@@ -158,7 +174,11 @@ export function init(rootEl, context = {}) {
     const definition = SETTING_CONTROLS.find((entry) => entry.field === field);
     const parse = definition?.parse || identity;
     const target = settings();
-    target[field] = parse(rawValue);
+    const value = parse(rawValue);
+    if (Object.is(target[field], value)) {
+      return;
+    }
+    target[field] = value;
     applySettingsToDOM();
     settingsDirty = true;
     setApplyButtonState();
@@ -183,9 +203,9 @@ export function init(rootEl, context = {}) {
     return SETTING_CONTROLS.some((definition) => definition.id === control.id);
   };
 
-  const resolveField = (control) => control.dataset?.setting || SETTING_CONTROLS.find(
-    (definition) => definition.id === control.id,
-  )?.field;
+  const resolveField = (control) =>
+    control.dataset?.setting ||
+    SETTING_CONTROLS.find((definition) => definition.id === control.id)?.field;
 
   const onDelegatedInput = (event) => {
     const control = event.target;
@@ -237,7 +257,10 @@ export function init(rootEl, context = {}) {
   syncControls();
 
   // --- drawer open/close ----------------------------------------------------
-  const closeDrawer = () => drawer?.classList.remove('visible');
+  const closeDrawer = () => {
+    backupConfirm?.cancel();
+    drawer?.classList.remove('visible');
+  };
 
   on(byId('settings-btn'), 'click', () => {
     drawer?.classList.toggle('visible');
@@ -310,7 +333,21 @@ export function init(rootEl, context = {}) {
   };
 
   const backupSection = sectionFor('backup-settings');
-  const backupStatus = backupSection ? createNode(doc, 'span', { className: 'backup-status' }) : null;
+  let backupPicker = byId('backup-import-input');
+  if (!backupPicker && backupSection && doc) {
+    backupPicker = doc.createElement('input');
+    backupPicker.id = 'backup-import-input';
+    backupPicker.type = 'file';
+    backupPicker.accept = 'application/json,.json';
+    backupPicker.hidden = true;
+    backupSection.appendChild(backupPicker);
+    createdIds.add(backupPicker.id);
+  }
+  on(backupPicker, 'change', () => finishBackupPick?.(backupPicker.files[0] || null));
+  on(backupPicker, 'cancel', () => finishBackupPick?.(null));
+  const backupStatus = backupSection
+    ? createNode(doc, 'span', { className: 'backup-status' })
+    : null;
   if (backupStatus) {
     backupStatus.id = 'backup-status';
     backupStatus.setAttribute('role', 'status');
@@ -354,38 +391,53 @@ export function init(rootEl, context = {}) {
         setBackupStatus('Backup import is unavailable.');
         return;
       }
+      backupConfirm?.cancel();
+      button.disabled = true;
       const file = await pickBackupFile();
-      if (!file) {
+      button.disabled = false;
+      if (!file || disposed) {
         return;
       }
-      try {
-        await actions.importBackup(file, { apply: true, replace: true });
-        setBackupStatus('Backup restored.');
-      } catch (error) {
-        setBackupStatus(`Could not restore backup: ${error?.message || 'unknown error'}`);
-      }
+      backupConfirm = confirmInline({
+        doc,
+        focusTarget: button,
+        message: 'Restore this backup and replace your current library, highlights, and settings?',
+        confirmLabel: 'Restore Backup',
+        onResolve: () => {
+          backupConfirm = null;
+        },
+        async onConfirm() {
+          button.disabled = true;
+          try {
+            await actions.importBackup(file, { apply: true, replace: true });
+            setBackupStatus('Backup restored.');
+          } catch (error) {
+            setBackupStatus('Could not restore backup: ' + (error?.message || 'unknown error'));
+          } finally {
+            button.disabled = false;
+          }
+        },
+      });
     });
   });
 
   const pickBackupFile = async () => {
-    const direct = byId('backup-import-input');
-    if (direct?.files?.length) {
-      const file = direct.files[0];
-      direct.value = '';
-      return file;
-    }
-
-    // Prefer the upload controller's collector when the app injects one, since
-    // it already handles object URLs and stale files.
     if (typeof actions.backupUpload === 'function') {
       try {
-        const collected = await actions.backupUpload({ accept: 'application/json,.json' });
-        return collected || null;
+        return (await actions.backupUpload({ accept: 'application/json,.json' })) || null;
       } catch (_error) {
         return null;
       }
     }
-    return null;
+    if (!backupPicker) return null;
+    return new Promise((resolve) => {
+      finishBackupPick = (file) => {
+        finishBackupPick = null;
+        backupPicker.value = '';
+        resolve(file);
+      };
+      backupPicker.click();
+    });
   };
 
   // --- BYOK keys (injected) -------------------------------------------------
@@ -413,7 +465,17 @@ export function init(rootEl, context = {}) {
     return section;
   })();
 
-  const byokInputs = [];
+  let byokStatus = byId('byok-status');
+  if (!byokStatus && byokSection && doc) {
+    byokStatus = createNode(doc, 'p', { className: 'byok-status' });
+    byokStatus.id = 'byok-status';
+    byokStatus.setAttribute('role', 'status');
+    byokSection.appendChild(byokStatus);
+    createdIds.add('byok-status');
+  }
+  const setKeyStatus = (message) => {
+    if (byokStatus) byokStatus.textContent = message;
+  };
   BYOK_CONTROLS.forEach(({ provider, label, inputId, saveId, clearId }) => {
     if (!byokSection && !byId(inputId)) {
       return;
@@ -436,16 +498,19 @@ export function init(rootEl, context = {}) {
         saveButton.id = saveId;
         clearButton = createNode(doc, 'button', { type: 'button', text: 'Clear' });
         clearButton.id = clearId;
-        row.append(rowLabel, input, saveButton, clearButton);
+        const persistLabel = createNode(doc, 'label');
+        const persist = doc.createElement('input');
+        persist.id = 'byok-persist-' + provider;
+        persist.type = 'checkbox';
+        persistLabel.append(persist, ' Remember on this device');
+        row.append(rowLabel, input, persistLabel, saveButton, clearButton);
         byokSection.appendChild(row);
-        [inputId, saveId, clearId].forEach((id) => createdIds.add(id));
+        [inputId, persist.id, saveId, clearId].forEach((id) => createdIds.add(id));
       }
     }
     if (!input) {
       return;
     }
-    byokInputs.push({ provider, input });
-
     const persistToggle = byId(`byok-persist-${provider}`);
     const readPersist = () => (persistToggle ? persistToggle.checked : true);
     const current = () => {
@@ -455,26 +520,34 @@ export function init(rootEl, context = {}) {
         return null;
       }
     };
-    const save = () => {
-      const value = input.value.trim();
+    const updateKey = (method, args) => {
+      if (typeof keyManager?.[method] !== 'function') {
+        setKeyStatus('Key storage is unavailable.');
+        return;
+      }
+      let completed = false;
       try {
-        keyManager?.save?.(provider, value, readPersist());
-      } catch (error) {
-        console.warn(`Could not save the ${provider} key.`, error);
+        completed = keyManager[method](provider, ...args) === true;
+      } catch (_error) {
+        // Some browsers block access to Web Storage.
+      }
+      const active = Boolean(current());
+      input.placeholder = active ? 'Key saved' : '';
+      const operation = method === 'clear' || (method === 'save' && !args[0]) ? 'clear' : 'save';
+      if (!completed) {
+        setKeyStatus(
+          'Could not ' +
+            operation +
+            ' the key. ' +
+            (active ? 'A key is still available.' : 'No key is currently available.'),
+        );
         return;
       }
       input.value = '';
-      input.placeholder = value ? 'Key saved' : '';
+      setKeyStatus(operation === 'clear' ? 'Key cleared.' : 'Key saved.');
     };
-    const clear = () => {
-      try {
-        keyManager?.clear?.(provider);
-      } catch (error) {
-        console.warn(`Could not clear the ${provider} key.`, error);
-      }
-      input.value = '';
-      input.placeholder = '';
-    };
+    const save = () => updateKey('save', [input.value.trim(), readPersist()]);
+    const clear = () => updateKey('clear', []);
 
     on(saveButton, 'click', save);
     on(input, 'keydown', (event) => {
@@ -545,6 +618,8 @@ export function init(rootEl, context = {}) {
         return;
       }
       disposed = true;
+      backupConfirm?.cancel();
+      finishBackupPick?.(null);
       disposers.splice(0).forEach((dispose) => dispose());
       // Controller-created markup is removed so a re-init starts clean;
       // markup shipped by index.html is left untouched.
@@ -561,11 +636,7 @@ export function init(rootEl, context = {}) {
  * Kept at the bottom so the controller remains the first export.
  */
 export function initSettings(options = {}) {
-  const {
-    onVisualChange,
-    onTraversalChange,
-    onFullscreen,
-  } = options;
+  const { onVisualChange, onTraversalChange, onFullscreen } = options;
 
   const settingCallbacks = {
     visual: onVisualChange,
@@ -628,5 +699,7 @@ export function initSettings(options = {}) {
     callbacksToRun.forEach((callback) => settingCallbacks[callback]?.());
   });
 
-  document.getElementById('fullscreen-btn-setting')?.addEventListener('click', () => onFullscreen?.());
+  document
+    .getElementById('fullscreen-btn-setting')
+    ?.addEventListener('click', () => onFullscreen?.());
 }

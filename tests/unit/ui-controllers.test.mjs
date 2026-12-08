@@ -74,8 +74,23 @@ describe('ui/library', () => {
 
   it('renders escaped history rows and reports the count', async () => {
     const items = [
-      { id: 'paste::1::a', kind: 'paste', title: '<img src=x onerror=alert(1)>', textLength: 1200, chapter: 2, lastReadAt: 1 },
-      { id: 'file::B.epub::1::2', kind: 'file', title: 'Book', fileName: 'B.epub', size: 2048, chapter: 0, lastReadAt: 2 },
+      {
+        id: 'paste::1::a',
+        kind: 'paste',
+        title: '<img src=x onerror=alert(1)>',
+        textLength: 1200,
+        chapter: 2,
+        lastReadAt: 1,
+      },
+      {
+        id: 'file::B.epub::1::2',
+        kind: 'file',
+        title: 'Book',
+        fileName: 'B.epub',
+        size: 2048,
+        chapter: 0,
+        lastReadAt: 2,
+      },
     ];
     const { controller } = await setup({ getHistory: () => Promise.resolve(items) });
     await controller.open();
@@ -84,7 +99,9 @@ describe('ui/library', () => {
     expect(document.getElementById('library-count').textContent).toBe('2 items');
     expect(list.querySelectorAll('.library-item')).toHaveLength(2);
     expect(list.querySelector('img')).toBeNull();
-    expect(list.querySelector('.library-item-title').textContent).toBe('<img src=x onerror=alert(1)>');
+    expect(list.querySelector('.library-item-title').textContent).toBe(
+      '<img src=x onerror=alert(1)>',
+    );
     expect(document.getElementById('library-overlay').classList.contains('visible')).toBe(true);
     controller.destroy();
   });
@@ -139,9 +156,27 @@ describe('ui/library', () => {
     const controller = library.init(document.getElementById('library-overlay'), {
       state,
       actions: {
-        getLibraryItem: (id) => Promise.resolve(id.startsWith('paste')
-          ? { id, kind: 'paste', title: 'T', textContent: 'hello', chapter: 3, scrollTop: 40, rsvpIndex: 7 }
-          : { id, kind: 'file', fileName: 'A.txt', blob: new window.Blob(['x']), chapter: 1, scrollTop: 5 }),
+        getLibraryItem: (id) =>
+          Promise.resolve(
+            id.startsWith('paste')
+              ? {
+                  id,
+                  kind: 'paste',
+                  title: 'T',
+                  textContent: 'hello',
+                  chapter: 3,
+                  scrollTop: 40,
+                  rsvpIndex: 7,
+                }
+              : {
+                  id,
+                  kind: 'file',
+                  fileName: 'A.txt',
+                  blob: new window.Blob(['x']),
+                  chapter: 1,
+                  scrollTop: 5,
+                },
+          ),
         openPastedText,
         openFile,
         updateProgress,
@@ -150,21 +185,31 @@ describe('ui/library', () => {
     });
 
     await controller.openItem('paste::1::a');
-    expect(openPastedText).toHaveBeenCalledWith('hello', 'T', expect.objectContaining({
-      libraryItem: expect.objectContaining({ chapter: 3 }),
-    }));
+    expect(openPastedText).toHaveBeenCalledWith(
+      'hello',
+      'T',
+      expect.objectContaining({
+        libraryItem: expect.objectContaining({ chapter: 3 }),
+      }),
+    );
 
     await controller.openItem('file::A::1::2');
-    expect(openFile).toHaveBeenCalledWith(expect.any(window.File), expect.objectContaining({
-      libraryItem: expect.objectContaining({ chapter: 1 }),
-    }));
+    expect(openFile).toHaveBeenCalledWith(
+      expect.any(window.File),
+      expect.objectContaining({
+        libraryItem: expect.objectContaining({ chapter: 1 }),
+      }),
+    );
 
     await controller.flushProgress();
-    expect(updateProgress).toHaveBeenCalledWith('file::A::1::2', expect.objectContaining({
-      chapter: 2,
-      scrollTop: 123,
-      rsvpIndex: 9,
-    }));
+    expect(updateProgress).toHaveBeenCalledWith(
+      'file::A::1::2',
+      expect.objectContaining({
+        chapter: 2,
+        scrollTop: 123,
+        rsvpIndex: 9,
+      }),
+    );
     controller.destroy();
   });
 
@@ -180,7 +225,10 @@ describe('ui/library', () => {
     const state = makeState();
     state.settings.historyEnabled = false;
     const library = await import('../../src/ui/library.js');
-    const controller = library.init(document.getElementById('library-overlay'), { state, actions: {} });
+    const controller = library.init(document.getElementById('library-overlay'), {
+      state,
+      actions: {},
+    });
     controller.syncAvailability();
     expect(document.getElementById('library-trigger').classList.contains('hidden')).toBe(true);
     await controller.open();
@@ -220,7 +268,8 @@ describe('ui/settings', () => {
     traversal.value = 'rtl';
     traversal.dispatchEvent(new window.Event('change', { bubbles: true }));
     expect(state.settings.traversalMode).toBe('rtl');
-    expect(onTraversalChange).toHaveBeenCalled();
+    traversal.dispatchEvent(new window.Event('input', { bubbles: true }));
+    expect(onTraversalChange).toHaveBeenCalledTimes(1);
     controller.destroy();
   });
 
@@ -232,7 +281,12 @@ describe('ui/settings', () => {
     const file = new window.File(['{}'], 'backup.json', { type: 'application/json' });
     const controller = settings.init(document.getElementById('settings-drawer'), {
       state: makeState(),
-      actions: { onFullscreen, exportBackup, importBackup, backupUpload: () => Promise.resolve(file) },
+      actions: {
+        onFullscreen,
+        exportBackup,
+        importBackup,
+        backupUpload: () => Promise.resolve(file),
+      },
     });
 
     document.getElementById('fullscreen-btn-setting').click();
@@ -250,6 +304,11 @@ describe('ui/settings', () => {
 
     importBtn.click();
     await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(importBackup).not.toHaveBeenCalled();
+    document.querySelector('#inline-confirm [data-role="cancel"]').click();
+    importBtn.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    document.querySelector('#inline-confirm [data-role="confirm"]').click();
     expect(importBackup).toHaveBeenCalledWith(file, { apply: true, replace: true });
     controller.destroy();
 
@@ -258,12 +317,42 @@ describe('ui/settings', () => {
     expect(document.getElementById('font-size')).not.toBeNull();
   });
 
+  it('opens the native backup picker and confirms before restoring a file', async () => {
+    const settings = await import('../../src/ui/settings.js');
+    const importBackup = vi.fn(async () => {});
+    const controller = settings.init(document.getElementById('settings-drawer'), {
+      state: makeState(),
+      actions: { importBackup },
+    });
+    const file = new window.File(['{}'], 'backup.json');
+    const picker = document.getElementById('backup-import-input');
+    const openPicker = vi.spyOn(picker, 'click').mockImplementation(() => {});
+    const button = document.getElementById('backup-import-btn');
+    button.click();
+    expect(openPicker).toHaveBeenCalledOnce();
+    expect(button.disabled).toBe(true);
+    picker.dispatchEvent(new window.Event('cancel'));
+    await vi.waitFor(() => expect(button.disabled).toBe(false));
+
+    button.click();
+    Object.defineProperty(picker, 'files', { value: [file] });
+    picker.dispatchEvent(new window.Event('change'));
+    await vi.waitFor(() => expect(document.querySelector('#inline-confirm')).not.toBeNull());
+    expect(importBackup).not.toHaveBeenCalled();
+    document.querySelector('#inline-confirm [data-role="confirm"]').click();
+    expect(importBackup).toHaveBeenCalledWith(file, { apply: true, replace: true });
+    controller.destroy();
+  });
+
   it('creates BYOK inputs and stores keys only through the injected KeyManager', async () => {
     const settings = await import('../../src/ui/settings.js');
     const store = new Map();
     const keyManager = {
       get: (provider) => store.get(provider) || null,
-      save: vi.fn((provider, value, persist) => store.set(provider, { value, persist })),
+      save: vi.fn((provider, value, persist) => {
+        store.set(provider, { value, persist });
+        return true;
+      }),
       clear: vi.fn((provider) => store.delete(provider)),
     };
     const controller = settings.init(document.getElementById('settings-drawer'), {
@@ -276,12 +365,38 @@ describe('ui/settings', () => {
     expect(input.type).toBe('password');
     input.value = '  secret-key  ';
     document.getElementById('byok-save-gemini').click();
-    expect(keyManager.save).toHaveBeenCalledWith('gemini', 'secret-key', true);
+    expect(keyManager.save).toHaveBeenCalledWith('gemini', 'secret-key', false);
+    document.getElementById('byok-persist-gemini').checked = true;
+    input.value = 'saved-key';
+    document.getElementById('byok-save-gemini').click();
+    expect(keyManager.save).toHaveBeenLastCalledWith('gemini', 'saved-key', true);
     expect(input.value).toBe('');
 
     document.getElementById('byok-clear-gemini').click();
     expect(keyManager.clear).toHaveBeenCalledWith('gemini');
     controller.destroy();
+  });
+
+  it('retains the pending key and reports storage failures or unavailability', async () => {
+    const settings = await import('../../src/ui/settings.js');
+    const root = document.getElementById('settings-drawer');
+    const keyManager = { get: () => 'previous', save: () => false, clear: () => false };
+    const controller = settings.init(root, { state: makeState(), actions: { keyManager } });
+    const input = document.getElementById('byok-key-gemini');
+    input.value = 'pending-key';
+    document.getElementById('byok-save-gemini').click();
+    expect(input.value).toBe('pending-key');
+    expect(document.getElementById('byok-status').textContent).toContain('Could not save');
+    document.getElementById('byok-clear-gemini').click();
+    expect(input.value).toBe('pending-key');
+    expect(input.placeholder).toBe('Key saved');
+    expect(document.getElementById('byok-status').textContent).toContain('Could not clear');
+    controller.destroy();
+
+    const unavailable = settings.init(root, { state: makeState() });
+    document.getElementById('byok-save-gemini').click();
+    expect(document.getElementById('byok-status').textContent).toBe('Key storage is unavailable.');
+    unavailable.destroy();
   });
 
   it('keeps the legacy initSettings export and alerts nothing', async () => {
@@ -299,7 +414,10 @@ describe('ui/toolbar', () => {
   it('renders the TOC and delegates chapter traversal to goToChapter', async () => {
     const toolbar = await import('../../src/ui/toolbar.js');
     const state = makeState({
-      chapters: [{ title: 'One', content: '<p>1</p>' }, { title: 'Two', content: '<p>2</p>' }],
+      chapters: [
+        { title: 'One', content: '<p>1</p>' },
+        { title: 'Two', content: '<p>2</p>' },
+      ],
       book: { name: 'x', format: 'txt', libraryId: 'id' },
     });
     const goToChapter = vi.fn();
@@ -331,9 +449,10 @@ describe('ui/toolbar', () => {
       decreaseWPM: vi.fn(),
     };
     const controller = toolbar.init(document.getElementById('toolbar'), { state, actions });
-    const press = (key, target = document.body) => target.dispatchEvent(
-      new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }),
-    );
+    const press = (key, target = document.body) =>
+      target.dispatchEvent(
+        new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }),
+      );
 
     press(' ');
     expect(actions.togglePlayPause).toHaveBeenCalledTimes(1);
@@ -356,7 +475,10 @@ describe('ui/toolbar', () => {
     const toolbar = await import('../../src/ui/toolbar.js');
     const state = makeState();
     const onHideToolbar = vi.fn();
-    const controller = toolbar.init(document.getElementById('toolbar'), { state, actions: { onHideToolbar } });
+    const controller = toolbar.init(document.getElementById('toolbar'), {
+      state,
+      actions: { onHideToolbar },
+    });
     document.getElementById('hide-toolbar-btn').click();
     expect(state.settings.hideToolbar).toBe(true);
     expect(document.getElementById('hide-toolbar-setting').checked).toBe(true);
@@ -371,7 +493,10 @@ describe('ui/toolbar', () => {
     const toolbar = await import('../../src/ui/toolbar.js');
     const baseState = makeState({
       currentChapter: 0,
-      chapters: [{ title: 'One', content: '<p>1</p>' }, { title: 'Two', content: '<p>2</p>' }],
+      chapters: [
+        { title: 'One', content: '<p>1</p>' },
+        { title: 'Two', content: '<p>2</p>' },
+      ],
       book: { name: 'book.txt', libraryId: 'file::book.txt::1::2' },
     });
 
@@ -383,12 +508,17 @@ describe('ui/toolbar', () => {
     Object.defineProperty(panel, 'clientWidth', { value: 500, configurable: true });
     Object.defineProperty(panel, 'scrollWidth', { value: 2000, configurable: true });
     panel.scrollLeft = 0;
-    panel.scrollTo = (options) => { panel.scrollLeft = options.left; };
+    panel.scrollTo = (options) => {
+      panel.scrollLeft = options.left;
+    };
     classic.appendChild(panel);
     const goToChapter = vi.fn();
     const localState = JSON.parse(JSON.stringify(baseState));
     localState.settings.traversalMode = 'rtl';
-    const reader = toolbar.init(document.getElementById('toolbar'), { state: localState, actions: { goToChapter } });
+    const reader = toolbar.init(document.getElementById('toolbar'), {
+      state: localState,
+      actions: { goToChapter },
+    });
 
     expect(reader.pageHorizontal('left')).toBe(true);
     expect(panel.scrollLeft).toBe(-500);
@@ -422,7 +552,10 @@ describe('ui/toolbar', () => {
   it('keeps continuous scroll mode rendering every chapter', async () => {
     const toolbar = await import('../../src/ui/toolbar.js');
     const state = makeState({
-      chapters: [{ title: 'One', content: '<p>1</p>' }, { title: 'Two', content: '<p>2</p>' }],
+      chapters: [
+        { title: 'One', content: '<p>1</p>' },
+        { title: 'Two', content: '<p>2</p>' },
+      ],
       book: { name: 'book.txt', libraryId: 'file::book.txt::1::2' },
     });
     state.settings.chapterMode = 'continuous';
@@ -464,7 +597,10 @@ describe('ui/upload', () => {
       'My Book.txt',
     );
     expect(chapters.map((chapter) => chapter.title)).toEqual([
-      'Chapter 1', 'Chapter 2', 'Chapter 3', 'Chapter 4',
+      'Chapter 1',
+      'Chapter 2',
+      'Chapter 3',
+      'Chapter 4',
     ]);
   });
 
@@ -478,12 +614,21 @@ describe('ui/upload', () => {
       actions: { onBookLoaded, onHistorySave },
     });
 
-    const file = new window.File(['# Chapter One\n\nHello world.'], 'Sample.md', { type: 'text/markdown' });
-    const ok = await controller.handleFile(file, { libraryItem: { id: 'file::x', chapter: 0, scrollTop: 15, rsvpIndex: 4 } });
+    const file = new window.File(['# Chapter One\n\nHello world.'], 'Sample.md', {
+      type: 'text/markdown',
+    });
+    const ok = await controller.handleFile(file, {
+      libraryItem: { id: 'file::x', chapter: 0, scrollTop: 15, rsvpIndex: 4 },
+    });
     expect(ok).toBe(true);
     expect(onBookLoaded).toHaveBeenCalledTimes(1);
     const [book, chapters, options] = onBookLoaded.mock.calls[0];
-    expect(book).toMatchObject({ name: 'Sample.md', kind: 'file', format: 'md', libraryId: 'file::x' });
+    expect(book).toMatchObject({
+      name: 'Sample.md',
+      kind: 'file',
+      format: 'md',
+      libraryId: 'file::x',
+    });
     expect(chapters.length).toBeGreaterThan(0);
     expect(options.resume).toMatchObject({ scrollTop: 15, rsvpIndex: 4 });
     expect(state.chapters).toHaveLength(0); // publish-only; the bootstrap owns state
@@ -500,7 +645,10 @@ describe('ui/upload', () => {
     const revoked = [];
     window.URL.revokeObjectURL = (url) => revoked.push(url);
     const onBookLoaded = vi.fn();
-    const controller = upload.init(document.getElementById('app'), { state: makeState(), actions: { onBookLoaded } });
+    const controller = upload.init(document.getElementById('app'), {
+      state: makeState(),
+      actions: { onBookLoaded },
+    });
 
     const mobi = new window.File(['x'], 'book.mobi', { type: 'application/octet-stream' });
     expect(await controller.handleFile(mobi)).toBe(false);
@@ -514,7 +662,14 @@ describe('ui/upload', () => {
   it('renders source cards without injecting HTML and reports fetch errors as text', async () => {
     const upload = await import('../../src/ui/upload.js');
     const sourceManager = {
-      Providers: [{ id: 'gutenberg', name: '<b>Gutenberg</b>', description: 'Public <i>books</i>', categories: ['public domain', 'fast'] }],
+      Providers: [
+        {
+          id: 'gutenberg',
+          name: '<b>Gutenberg</b>',
+          description: 'Public <i>books</i>',
+          categories: ['public domain', 'fast'],
+        },
+      ],
       getSearchUrl: () => 'https://example.test/search',
       fetchBookFromUrl: () => Promise.reject(new Error('Catalog timed out.')),
     };
@@ -556,9 +711,3 @@ describe('ui/upload', () => {
     controller.destroy();
   });
 });
-
-
-
-
-
-
