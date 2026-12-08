@@ -16,16 +16,14 @@
 
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" integrity="sha384-/1qUCSGwTur9vjf/z9lmu/eCUYbpOTgSjmpbMQZ1/CtX2v/WcAIKqRv+U1DUCG6e" crossorigin="anonymous"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js" integrity="sha384-+mbV2IY1Zk/X1p/nWllGySJSUN8uMs+gUAN10Or95UBH0fpj6GfKgPmgC5EXieXG" crossorigin="anonymous"></script>
-  <script src="https://cdn.jsdelivr.net/npm/epubjs@0.3.93/dist/epub.min.js" integrity="sha384-ZqmkDa/1AGF4SKdSmXgEG+3G+Gsb6yNqUSq2Mqp0jDf1GWk+UY5eNbEd7hgwiywI" crossorigin="anonymous"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.2.6/purify.min.js" integrity="sha384-JEyTNhjM6R1ElGoJns4U2Ln4ofPcqzSsynQkmEc/KGy6336qAZl70tDLufbkla+3" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/epubjs@0.3.93/dist/epub.min.js" integrity="sha384-ZqmkDa/1AGF4SKdSmXgEG+3G+Gsb6yNqUSq2Mqp0jDf1GWk+UY5eNbEd7hgwiywI" crossorigin="anonymous"></script>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.5.1/purify.min.js" integrity="sha384-0wW2WsM7JTc/TTsxe+kNSzU+dvZH64ADzDeTAofsegjyZ0zHFqR13c2PNlRYidAV" crossorigin="anonymous"></script>
   <link href="https://fonts.googleapis.com/css2?family=Lora:ital,wght@0,400;0,600;1,400&family=JetBrains+Mono:wght@400;500&family=Playfair+Display:wght@700&display=swap" rel="stylesheet">
 
   <link rel="stylesheet" href="styles/tokens.css">
-  <link rel="stylesheet" href="styles/reader.css">
   <link rel="stylesheet" href="styles/layout.css">
   <link rel="stylesheet" href="styles/modes.css">
-  <link rel="stylesheet" href="styles/mobile.css">
-  <link rel="stylesheet" href="styles/overlays.css">
 </head>
 <body>
   <div id="app">
@@ -209,7 +207,7 @@
         </div>
 
         <div id="reader-notice" class="hidden" role="status" aria-live="polite"></div>
-        <article id="classic-reader"><div id="reader-highlights"></div></article>
+        <article id="classic-reader"></article>
         <div id="rsvp-reader"><span id="rsvp-word"></span></div>
       </section>
 
@@ -249,8 +247,10 @@
         <button id="tts-play" type="button" aria-label="Start reading aloud">Read aloud</button>
         <button id="tts-pause" type="button" aria-label="Pause reading aloud">Pause</button>
         <button id="tts-stop" type="button" aria-label="Stop reading aloud">Stop</button>
+        <label for="tts-voice">Voice</label>
+        <select id="tts-voice"></select>
         <label for="tts-rate">Speed</label>
-        <input type="range" id="tts-rate" min="0.5" max="2" step="0.1" value="1" aria-label="Speech rate">
+        <input type="range" id="tts-rate" min="0.75" max="2" step="0.05" value="1" aria-label="Speech rate">
         <span id="tts-status" role="status" aria-live="polite"></span>
       </div>
     </main>
@@ -265,7 +265,7 @@
           <button id="clear-search-btn">Clear</button>
         </div>
       </div>
-      
+
       <div class="search-body">
         <div class="source-grid" id="source-grid">
           <!-- Sources will be injected here -->
