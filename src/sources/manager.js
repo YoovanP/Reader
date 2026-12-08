@@ -444,15 +444,23 @@ function atomChildren(node, name) {
 }
 
 function atomText(node, name) {
-  return stripTags(atomChildren(node, name)[0]?.textContent);
+  const element = atomChildren(node, name)[0];
+  const text = element?.textContent ?? '';
+  if (name !== 'id' && element?.getAttribute('type') === 'html') return stripTags(text);
+  return text.replace(/\s+/g, ' ').trim();
 }
 
 function parseAtomEntries(xml, feedUrl) {
   if (typeof DOMParser !== 'function' || /<!DOCTYPE/i.test(xml)) {
     throw catalogError(CATALOG_ERROR_CODES.INVALID_RESPONSE);
   }
-  const feed = new DOMParser().parseFromString(xml, 'application/xml').documentElement;
-  if (feed?.localName !== 'feed' || feed.namespaceURI !== ATOM_NAMESPACE) {
+  const parsed = new DOMParser().parseFromString(xml, 'application/xml');
+  const feed = parsed.documentElement;
+  if (
+    parsed.getElementsByTagNameNS('*', 'parsererror').length ||
+    feed?.localName !== 'feed' ||
+    feed.namespaceURI !== ATOM_NAMESPACE
+  ) {
     throw catalogError(CATALOG_ERROR_CODES.INVALID_RESPONSE);
   }
 

@@ -374,6 +374,14 @@ describe('SourceManager.search', () => {
     ]);
   });
 
+  it('decodes Atom text once and preserves ordinary angle-bracket text', async () => {
+    const xml = OPDS_ATOM.replace('Middlemarch', 'Using &lt;book&gt; in XML &amp;amp; HTML');
+    const result = await SourceManager.search('standard-ebooks', 'xml', {
+      fetchImpl: async () => textResponse(xml),
+    });
+    expect(result.entries[0].title).toBe('Using <book> in XML &amp; HTML');
+  });
+
   it('accepts an empty Atom catalog and rejects truncated XML and HTML pages', async () => {
     SourceManager.saveCustomSource(
       { name: 'My Library', url: 'https://catalog.example/opds' },
