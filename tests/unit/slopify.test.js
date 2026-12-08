@@ -448,8 +448,10 @@ describe('streamSlopify bounded chapter chunks', () => {
     const { fetchImpl, calls } = streamingFetch([body]);
     body.push(sseFrame(openAIChunk('short')));
     body.close();
-    await streamSlopify({ provider: 'openai', text: PROMPT, getKey: keyFor(), fetchImpl });
+    const chapter = '<p>First passage.</p><p>Second passage.</p>';
+    await streamSlopify({ provider: 'openai', text: chapter, getKey: keyFor(), fetchImpl });
     expect(calls).toHaveLength(1);
+    expect(calls[0].body.messages[1].content).toContain('First passage.\n\nSecond passage.');
     expect(calls[0].body.messages[1].content).not.toMatch(/Part 1 of/);
   });
 
@@ -543,6 +545,51 @@ describe('streamSlopify abort and supersession', () => {
     await expect(promise).rejects.toMatchObject({ code: 'ABORTED' });
     expect(fetchImpl).not.toHaveBeenCalled();
     expect(isSlopifyFailure(await promise.catch((error) => error))).toBe(false);
+  });
+
+  it('emits one stopped status while credentials are still resolving', async () => {
+    const fetchImpl = vi.fn();
+    const controller = new AbortController();
+    const onChunk = vi.fn();
+    const getKey = vi.fn(() => new Promise(() => {}));
+    const result = streamSlopify({
+      provider: 'openai',
+      text: PROMPT,
+      fetchImpl,
+      signal: controller.signal,
+      getKey,
+      onChunk,
+    });
+    await vi.waitFor(() => expect(getKey).toHaveBeenCalledOnce());
+    controller.abort();
+    await expect(result).rejects.toMatchObject({ code: 'ABORTED' });
+    expect(onChunk.mock.calls).toEqual([['', { provider: 'openai', status: 'stopped' }]]);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('stops after a part callback aborts and never emits done', async () => {
+    const body = controlledBody();
+    const { fetchImpl, calls } = streamingFetch([body]);
+    const controller = new AbortController();
+    const statuses = [];
+    body.push(sseFrame(openAIChunk('first part')));
+    body.close();
+    await expect(
+      streamSlopify({
+        provider: 'openai',
+        text: 'word '.repeat(100),
+        maxChunkChars: 200,
+        getKey: keyFor(),
+        fetchImpl,
+        signal: controller.signal,
+        onChunk: (_text, { status }) => {
+          statuses.push(status);
+          if (status === 'part') controller.abort();
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'ABORTED' });
+    expect(calls).toHaveLength(1);
+    expect(statuses).toEqual(['chunk', 'part', 'stopped']);
   });
 
   it('releases the reader when the consumer aborts mid-stream', async () => {
@@ -735,16 +782,15 @@ describe('splitChapter', () => {
     const chapter = `<h1>Heading</h1><p>${words.slice(0, 400).join(' ')}</p><p>${words.slice(400).join(' ')}</p>`;
     const parts = splitChapter(chapter, 300);
     expect(parts.length).toBeGreaterThan(3);
-    // The heading is kept as its own paragraph rather than glued to the body.
-    expect(parts[0]).toBe('Heading');
+    expect(parts[0]).toMatch(/^Heading\n\nword0/);
     for (const part of parts) {
       expect(part.length).toBeLessThanOrEqual(300);
       expect(part).not.toMatch(/^ | $/);
-      for (const word of part.split(' ')) {
+      for (const word of part.split(/\s+/)) {
         expect(word.startsWith('word') || word === 'Heading').toBe(true);
       }
     }
-    expect(parts.join(' ').slice('Heading '.length)).toBe(words.join(' '));
+    expect(parts.join(' ').replace(/\s+/g, ' ').slice('Heading '.length)).toBe(words.join(' '));
   });
 
   it('defaults to the documented bound and drops script/style content', () => {

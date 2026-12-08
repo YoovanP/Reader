@@ -22,9 +22,9 @@ import { escapeHTML, sanitizeHTML } from '../utils/html.js';
 export const PROVIDERS = Object.freeze(['gemini', 'openai', 'openrouter']);
 
 export const DEFAULT_MODELS = Object.freeze({
-  gemini: 'gemini-2.5-flash',
+  gemini: 'gemini-3.5-flash-lite',
   openai: 'gpt-4.1-mini',
-  openrouter: 'google/gemini-2.5-flash',
+  openrouter: 'openai/gpt-4o-mini',
 });
 
 /** Maximum source characters of a chapter sent in one request part. */
@@ -39,7 +39,7 @@ export const STREAM_IDLE_TIMEOUT_MS = 60_000;
 const OPENAI_CHAT_URL = 'https://api.openai.com/v1/chat/completions';
 const OPENROUTER_CHAT_URL = 'https://openrouter.ai/api/v1/chat/completions';
 const GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/models/';
-const OPENROUTER_REFERER = 'https://readrot.app';
+const OPENROUTER_REFERER = 'https://readrot.pages.dev';
 const OPENROUTER_TITLE = 'ReadRot';
 
 const SYSTEM_INSTRUCTION = [
@@ -183,9 +183,8 @@ function buildInstruction(part, index, total) {
 /**
  * Split chapter HTML into bounded plain-text parts without cutting words.
  * Block-level tags become newlines so paragraphs survive the text conversion.
- * Parts are measured in source characters; entity-heavy text shrinks the
- * budget by its worst-case decoding ratio so decoded text never exceeds
- * `maxChars` either. Only a single run longer than the budget is hard-split.
+ * Adjacent paragraphs share a request when they fit. Only an unbroken run
+ * longer than the budget is split inside a word.
  */
 export function splitChapter(text, maxChars = MAX_PART_CHARS) {
   if (!Number.isInteger(maxChars) || maxChars < 200) {
@@ -209,46 +208,33 @@ export function splitChapter(text, maxChars = MAX_PART_CHARS) {
     return [];
   }
 
-  const entityPattern = /&(?:#x[a-f0-9]{1,6}|#\d{1,7}|[a-z][a-z0-9]{1,31});/gi;
-  const entities = source.match(entityPattern) || [];
-  const entityChars = entities.reduce((sum, entity) => sum + entity.length, 0);
-  const longestEntity = entities.reduce((longest, entity) => Math.max(longest, entity.length), 0);
-  // Source characters per decoded character is at least 1 - entityChars/source.
-  let budget = (maxChars * (source.length - entityChars)) / source.length;
-  if (longestEntity > 64 && entityChars) {
-    budget = Math.min(budget, maxChars - entityChars);
-  }
-  budget = Math.max(Math.floor(budget), 1);
-
-  // A "word" is an entity, or any run of non-space characters.
   const parts = [];
-  for (const paragraph of source.split(/\n+/)) {
-    let current = '';
-    let weight = 0;
-    for (const match of paragraph.matchAll(/\S+/g)) {
-      const word = match[0];
-      if (current && weight + 1 + word.length > budget) {
-        parts.push(current);
-        current = '';
-        weight = 0;
-      }
-      // A single run longer than the budget (e.g. a URL) stays whole.
-      current += (current ? ' ' : '') + word;
-      weight += word.length + (weight ? 1 : 0);
+  let current = '';
+  let separator = '';
+  for (const [word] of source.matchAll(/\n+|\S+/g)) {
+    if (word.startsWith('\n')) {
+      separator = '\n\n';
+      continue;
     }
-    if (current) parts.push(current);
-  }
+    if (current && current.length + separator.length + word.length > maxChars) {
+      parts.push(current);
+      current = '';
+    }
 
-  // Safety net: an entity never decodes to more characters than its source
-  // length, so hard-splitting an over-long part keeps every decoded part bounded.
-  return parts.flatMap((part) => {
-    if (part.length <= maxChars) return [part];
-    const slices = [];
-    for (let start = 0; start < part.length; start += maxChars) {
-      slices.push(part.slice(start, start + maxChars));
+    let offset = 0;
+    while (word.length - offset > maxChars) {
+      const part = word
+        .slice(offset, offset + maxChars)
+        .replace(/[\uD800-\uDBFF]$/u, '')
+        .replace(/&(?:#x[0-9a-f]{0,6}|#\d{0,7}|[a-z][a-z0-9]{0,31})?$/i, '');
+      parts.push(part);
+      offset += part.length;
     }
-    return slices;
-  });
+    current += (current ? separator : '') + word.slice(offset);
+    separator = ' ';
+  }
+  if (current) parts.push(current);
+  return parts;
 }
 
 function createSSEProcessor(onEvent) {
@@ -378,7 +364,6 @@ const TRUNCATED_FINISH_REASONS = new Set(['length', 'MAX_TOKENS', 'LENGTH']);
 
 function providerError(provider, status, body) {
   const detail = body && typeof body === 'object' ? body.error || body : null;
-  const message = sanitizeProviderMessage(detail?.message);
   // Mid-stream error events carry a 200 status but keep the upstream code
   // (OpenRouter reports e.g. 429 inside the chunk), so honour it when present.
   const embedded = Number(detail?.code);
@@ -392,66 +377,41 @@ function providerError(provider, status, body) {
     } else if (detail?.status === 'RESOURCE_EXHAUSTED' || detail?.code === 'RATE_LIMIT') {
       code = 'RATE_LIMITED';
     } else {
-      // Keep the code set closed for the UI; the provider text still shows.
+      // Keep the code set closed for the UI and keep provider bodies out of messages.
       code = status && status < 500 ? 'INVALID_REQUEST' : 'SERVER';
     }
   }
   const retryable = code === 'RATE_LIMITED' || code === 'SERVER' || code === 'TIMEOUT';
   const fallback = ERROR_MESSAGES[code] || ERROR_MESSAGES.INTERNAL;
-  return new SlopifyError(code, message || fallback, {
+  return new SlopifyError(code, fallback, {
     status: status || null,
     retryable,
     provider,
   });
 }
 
-/** Provider messages are display strings; strip anything that looks secret-like. */
-function sanitizeProviderMessage(message) {
-  if (typeof message !== 'string') return '';
-  return message
-    .replace(/\b(?:Bearer\s+)?(?:sk|gsk|xai|AIza)[A-Za-z0-9_-]{8,}/g, '[redacted]')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 300);
-}
-
 function withTimeout(promise, ms, onTimeout, signal) {
   return new Promise((resolve, reject) => {
     let settled = false;
-    let timedOut = false;
+    const finish = (settle, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      settle(value);
+    };
+    const onAbort = () => finish(reject, new SlopifyError('ABORTED', ERROR_MESSAGES.ABORTED));
     const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      timedOut = true;
+      finish(reject, new SlopifyError('TIMEOUT', ERROR_MESSAGES.TIMEOUT, { retryable: true }));
       onTimeout();
-      reject(new SlopifyError('TIMEOUT', ERROR_MESSAGES.TIMEOUT, { retryable: true }));
     }, ms);
-    const onAbort = () => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      reject(new SlopifyError('ABORTED', ERROR_MESSAGES.ABORTED));
-    };
-    const finish = (fn) => (value) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      signal?.removeEventListener?.('abort', onAbort);
-      // A read that settles after its deadline or abort may only resolve.
-      if (fn === reject && (timedOut || signal?.aborted)) {
-        resolve(value);
-        return;
-      }
-      fn(value);
-    };
-    if (signal) {
-      if (signal.aborted) {
-        onAbort();
-        return;
-      }
-      signal.addEventListener('abort', onAbort, { once: true });
-    }
-    promise.then(finish(resolve), finish(reject));
+
+    promise.then(
+      (value) => finish(resolve, value),
+      (error) => finish(reject, error),
+    );
+    if (signal?.aborted) onAbort();
+    else signal?.addEventListener('abort', onAbort, { once: true });
   });
 }
 
@@ -479,20 +439,6 @@ function normalizeThrown(error, provider, signal, controller, teardownCode = 'TI
 function isOffline() {
   const navigatorObject = typeof globalThis !== 'undefined' ? globalThis.navigator : undefined;
   return navigatorObject?.onLine === false;
-}
-
-async function readErrorBody(response) {
-  try {
-    const text = await response.text();
-    if (!text) return null;
-    try {
-      return JSON.parse(text);
-    } catch {
-      return { error: { message: sanitizeProviderMessage(text) } };
-    }
-  } catch {
-    return null;
-  }
 }
 
 async function requestPart({
@@ -533,6 +479,7 @@ async function requestPart({
           signal: controller.signal,
           cache: 'no-store',
           credentials: 'omit',
+          redirect: 'error',
           referrerPolicy: 'no-referrer',
         }),
       ),
@@ -541,7 +488,7 @@ async function requestPart({
         timedOut = true;
         controller.abort();
       },
-      null,
+      signal,
     );
   } catch (error) {
     signal?.removeEventListener?.('abort', forwardAbort);
@@ -554,10 +501,9 @@ async function requestPart({
 
   if (!response || response.ok !== true) {
     const status = Number(response?.status) || 0;
-    const payload = await readErrorBody(response);
     signal?.removeEventListener?.('abort', forwardAbort);
     controller.abort();
-    throw providerError(provider, status, payload);
+    throw providerError(provider, status);
   }
 
   const reader = response.body?.getReader?.();
@@ -600,7 +546,7 @@ async function requestPart({
             timedOutReading = true;
             controller.abort();
           },
-          null,
+          signal,
         );
       } catch (error) {
         throw normalizeThrown(error, provider, signal, controller, 'STREAM_IDLE');
@@ -629,6 +575,7 @@ async function requestPart({
     try {
       const released = reader.cancel?.();
       if (released && typeof released.catch === 'function') released.catch(() => {});
+      reader.releaseLock?.();
     } catch {
       // Reader already released.
     }
@@ -701,83 +648,77 @@ export async function streamSlopify({
   if (title !== undefined && title !== null && typeof title !== 'string') {
     throw new SlopifyError('INVALID_ARGUMENT', ERROR_MESSAGES.INVALID_ARGUMENT, { provider });
   }
-  throwIfAborted(signal, provider);
-
-  let requestFetch = fetchImpl;
-  if (requestFetch === undefined) {
-    requestFetch = typeof fetch === 'function' ? fetch.bind(globalThis) : null;
-  }
-  if (typeof requestFetch !== 'function') {
+  const requestFetch = fetchImpl ?? globalThis.fetch?.bind(globalThis);
+  if (typeof requestFetch !== 'function' || typeof getKey !== 'function') {
     throw new SlopifyError('INVALID_ARGUMENT', ERROR_MESSAGES.INVALID_ARGUMENT, { provider });
-  }
-
-  if (typeof getKey !== 'function') {
-    throw new SlopifyError('INVALID_ARGUMENT', ERROR_MESSAGES.INVALID_ARGUMENT, { provider });
-  }
-  let credential;
-  try {
-    credential = credentialFromKey(await getKey(provider));
-  } catch {
-    credential = null;
-  }
-  if (!credential) {
-    throw new SlopifyError('MISSING_KEY', ERROR_MESSAGES.MISSING_KEY, { provider });
-  }
-
-  const cleanTitle = sanitizeProviderMessage(title);
-  const parts = splitChapter(text, maxChunkChars).map((partText) => ({
-    text: partText,
-    title: cleanTitle.slice(0, 200),
-  }));
-  if (!parts.length) {
-    throw new SlopifyError('INVALID_TEXT', ERROR_MESSAGES.INVALID_TEXT, { provider });
   }
 
   let full = '';
-
-  // A consumer callback must never break or bleed into the stream.
   const notify = (value, status) => {
     if (typeof onChunk !== 'function') return;
     try {
       onChunk(value, { provider, status });
     } catch {
-      // Ignored on purpose.
+      // The consumer cannot interrupt transfer by throwing.
     }
   };
 
-  for (let index = 0; index < parts.length; index += 1) {
+  try {
     throwIfAborted(signal, provider);
-    const separator = full && !full.endsWith('\n') ? '\n\n' : '';
-    let partText;
+    let credential;
     try {
-      partText = await requestPart({
+      const key = await withTimeout(
+        Promise.resolve().then(() => getKey(provider)),
+        REQUEST_TIMEOUT_MS,
+        () => {},
+        signal,
+      );
+      credential = credentialFromKey(key);
+    } catch (error) {
+      if (signal?.aborted || isAbortError(error) || error?.code === 'TIMEOUT') throw error;
+      throw new SlopifyError('MISSING_KEY', ERROR_MESSAGES.MISSING_KEY, { provider });
+    }
+    throwIfAborted(signal, provider);
+    if (!credential) {
+      throw new SlopifyError('MISSING_KEY', ERROR_MESSAGES.MISSING_KEY, { provider });
+    }
+
+    const cleanTitle = (title ?? '').replace(/\s+/g, ' ').trim().slice(0, 200);
+    const parts = splitChapter(text, maxChunkChars);
+    if (!parts.length) {
+      throw new SlopifyError('INVALID_TEXT', ERROR_MESSAGES.INVALID_TEXT, { provider });
+    }
+
+    for (const [index, part] of parts.entries()) {
+      throwIfAborted(signal, provider);
+      const separator = full && !full.endsWith('\n') ? '\n\n' : '';
+      const rewritten = await requestPart({
         provider,
         model: selectedModel,
-        instruction: buildInstruction(parts[index], index, parts.length),
+        instruction: buildInstruction({ text: part, title: cleanTitle }, index, parts.length),
         credential,
         fetchImpl: requestFetch,
         signal,
         onPartial: (text) => notify(full + separator + text, 'chunk'),
       });
-    } catch (error) {
-      if (signal?.aborted || isAbortError(error)) {
-        // Exactly one terminal update for every aborted stream.
-        notify(full, 'stopped');
-        throw new SlopifyError('ABORTED', ERROR_MESSAGES.ABORTED, { provider });
-      }
-      throw error instanceof SlopifyError ? error : normalizeThrown(error, provider, signal);
+      throwIfAborted(signal, provider);
+      full += separator + rewritten;
+      notify(full, 'part');
     }
-    throwIfAborted(signal, provider);
-    full += separator + partText;
-    notify(full, 'part');
-  }
 
-  throwIfAborted(signal, provider);
-  if (!full.trim()) {
-    throw new SlopifyError('EMPTY_RESPONSE', ERROR_MESSAGES.EMPTY_RESPONSE, { provider });
+    throwIfAborted(signal, provider);
+    if (!full.trim()) {
+      throw new SlopifyError('EMPTY_RESPONSE', ERROR_MESSAGES.EMPTY_RESPONSE, { provider });
+    }
+    notify(full, 'done');
+    return full;
+  } catch (error) {
+    if (signal?.aborted || isAbortError(error)) {
+      notify(full, 'stopped');
+      throw new SlopifyError('ABORTED', ERROR_MESSAGES.ABORTED, { provider });
+    }
+    throw normalizeThrown(error, provider, signal);
   }
-  notify(full, 'done');
-  return full;
 }
 
 /**
