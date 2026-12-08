@@ -20,7 +20,7 @@
  * `[data-chapter-content="<index>"]`.
  *
  * Anchors are chapter index plus UTF-16 offsets into the chapter's visible
- * text (whitespace excluded), with the quote and short context for re-matching
+ * text, excluding line breaks and control whitespace, with the quote and short context for re-matching
  * after edits. Quotes, titles, and notes are only ever set as text.
  */
 
@@ -115,37 +115,15 @@ function hasDOM() {
 // These are exported so the reader bootstrap and tests share one definition.
 
 export function isTextCharacter(character) {
-  return !/[\t\n\r\f\v/]/.test(character);
+  return !/[\t\n\r\f\v]/.test(character);
 }
 
 export function isWhitespace(character) {
   return /[\t\n\r\f\v ]/.test(character);
 }
 
-/** Text of a node subtree, keeping line breaks and image alt text. */
-export function textIncludingBreaks(node) {
-  let text = '';
-  if (typeof node?.nodeValue === 'string') {
-    return node.nodeValue;
-  }
-  for (const child of node?.childNodes || []) {
-    if (typeof child.nodeValue === 'string' && child.nodeType !== 1) {
-      text += child.nodeValue;
-    } else if (child.nodeType === 1) {
-      if (child.localName === 'br') {
-        text += '\n';
-      } else if (child.localName === 'img') {
-        text += child.getAttribute('alt') || '';
-      } else {
-        text += textIncludingBreaks(child);
-      }
-    }
-  }
-  return text;
-}
-
 export function visibleText(node) {
-  return [...textIncludingBreaks(node)].filter(isTextCharacter).join('');
+  return (node?.textContent || '').replace(/[\t\n\r\f\v]/g, '');
 }
 
 /**
@@ -153,7 +131,7 @@ export function visibleText(node) {
  * skipping the whitespace-only text nodes around it.
  */
 export function surroundingText(text, startOffset, endOffset, length = CONTEXT_LENGTH) {
-  const chars = [...text];
+  const chars = text;
   let prefix = '';
   for (let index = startOffset - 1; index >= 0 && prefix.length < length; index--) {
     if (isTextCharacter(chars[index])) {
@@ -214,7 +192,7 @@ export function generateHighlightId(now = Date.now(), random = Math.random()) {
   const suffix = Math.floor(random * 0xffffffff)
     .toString(36)
     .padStart(6, '0');
-  return `hl_${Number(now).toString(36)}_${suffix}`;
+  return `hl-${Number(now).toString(36)}-${suffix}`;
 }
 
 /** Stable Markdown for a book's highlights, grouped by chapter. */
@@ -275,7 +253,7 @@ function createController(rootEl, state, actions) {
   let styleElement = null;
   let preview = null;
   let focusTimer = null;
-  let revokeTimer = null;
+  const downloadUrls = new Set();
   const removals = [];
 
   // --------------------------------------------------------------- state
@@ -437,60 +415,20 @@ function createController(rootEl, state, actions) {
 
   // -------------------------------------------------------- text anchoring
 
-  /** Maps a DOM range to visible-text offsets within `container`. */
+  /** Maps DOM selection positions to UTF-16 offsets in the text we can paint. */
   function rangeToOffsets(container, range) {
-    const full = textIncludingBreaks(container);
-    const start = offsetWithin(container, range.startContainer, range.startOffset);
-    const end = offsetWithin(container, range.endContainer, range.endOffset);
-    if (start === null || end === null || end <= start) {
+    if (!container.contains(range.startContainer) || !container.contains(range.endContainer)) {
       return null;
     }
-    const keptBefore = [...full.slice(0, start)].filter(isTextCharacter).length;
-    const quote = [...full.slice(start, end)].filter(isTextCharacter).join('');
-    if (!quote) {
+    const quote = range.toString().replace(/[\t\n\r\f\v]/g, '');
+    if (!quote.trim()) {
       return null;
     }
-    return { startOffset: keptBefore, endOffset: keptBefore + [...quote].length, quote };
-  }
-
-  /**
-   * Raw-text offset of a DOM position inside `root`, counting text exactly as
-   * `textIncludingBreaks(root)` does (1 per <br>, alt text per image). The walk
-   * starts at the same element used to build `full`; anything else silently
-   * mismatches the text offsets are later applied to.
-   */
-  function offsetWithin(root, container, offset) {
-    let raw = 0;
-    let reached = false;
-    // Walk exactly the children that `textIncludingBreaks` walked, in the same
-    // order, so offsets line up with the text this offset is applied to.
-    const walkChildren = (node) => {
-      for (const child of node.childNodes) {
-        if (reached) {
-          return;
-        }
-        if (isTextNode(child)) {
-          if (child === container) {
-            raw += Math.min(offset, child.nodeValue.length);
-            reached = true;
-          } else {
-            raw += child.nodeValue.length;
-          }
-        } else if (child.nodeType === 1) {
-          if (child.localName === 'br') {
-            raw += 1;
-          } else if (child.localName === 'img') {
-            raw += (child.getAttribute('alt') || '').length;
-          } else {
-            walkChildren(child);
-          }
-        }
-      }
-    };
-    // Walk the same subtree `textIncludingBreaks(container)` produced, so the
-    // offsets always match the text the caller measured.
-    walkChildren(root);
-    return reached ? raw : null;
+    const before = doc.createRange();
+    before.setStart(container, 0);
+    before.setEnd(range.startContainer, range.startOffset);
+    const startOffset = before.toString().replace(/[\t\n\r\f\v]/g, '').length;
+    return { startOffset, endOffset: startOffset + quote.length, quote };
   }
 
   // ------------------------------------------------------------- painting
@@ -678,7 +616,7 @@ function createController(rootEl, state, actions) {
       return null;
     }
     const context = surroundingText(
-      textIncludingBreaks(found.container),
+      visibleText(found.container),
       offsets.startOffset,
       offsets.endOffset,
     );
@@ -1185,7 +1123,7 @@ function createController(rootEl, state, actions) {
       );
       return null;
     }
-    if (disposed) {
+    if (disposed || bookId() !== record.bookId) {
       return record;
     }
     highlights = highlights.filter((entry) => entry.id !== record.id).concat(record);
@@ -1214,7 +1152,7 @@ function createController(rootEl, state, actions) {
       setStatus('The highlight could not be removed. Try again.', { assertive: true });
       return false;
     }
-    if (disposed) {
+    if (disposed || bookId() !== highlight.bookId) {
       return true;
     }
     highlights = highlights.filter((entry) => entry.id !== highlight.id);
@@ -1247,7 +1185,7 @@ function createController(rootEl, state, actions) {
       setStatus('The note could not be saved. Try again.', { assertive: true });
       return null;
     }
-    if (disposed) {
+    if (disposed || bookId() !== updated.bookId) {
       return updated;
     }
     highlights = highlights.map((entry) => (entry.id === id ? updated : entry));
@@ -1555,6 +1493,7 @@ function createController(rootEl, state, actions) {
     }
     const blob = new win.Blob([markdown], { type: 'text/markdown;charset=utf-8' });
     const url = win.URL.createObjectURL(blob);
+    downloadUrls.add(url);
     const link = doc.createElement('a');
     link.href = url;
     link.download = `${safeFileName(state.bookTitle || state.book?.title || 'highlights')} highlights.md`;
@@ -1566,20 +1505,19 @@ function createController(rootEl, state, actions) {
     } finally {
       link.remove();
     }
-    if (revokeTimer !== null && typeof win.clearTimeout === 'function') {
-      win.clearTimeout(revokeTimer);
-    }
     // The download reads the Blob URL asynchronously; revoke it afterwards.
-    schedule(EXPORT_REVOKE_DELAY_MS, () => {
-      try {
-        win.URL.revokeObjectURL(url);
-      } catch (_error) {
-        // Best effort: the browser has already started the download.
-      }
-      revokeTimer = null;
-    });
+    schedule(EXPORT_REVOKE_DELAY_MS, () => releaseDownload(url));
     setStatus('Markdown highlights exported.');
     return { markdown, blob, url };
+  }
+
+  function releaseDownload(url) {
+    if (!downloadUrls.delete(url)) return;
+    try {
+      win.URL.revokeObjectURL(url);
+    } catch (_error) {
+      // Best effort in browsers with restricted URL APIs.
+    }
   }
 
   function safeFileName(value) {
@@ -1630,9 +1568,7 @@ function createController(rootEl, state, actions) {
       if (focusTimer !== null && typeof win.clearTimeout === 'function') {
         win.clearTimeout(focusTimer);
       }
-      if (revokeTimer !== null && typeof win.clearTimeout === 'function') {
-        win.clearTimeout(revokeTimer);
-      }
+      downloadUrls.forEach(releaseDownload);
       clearPreview();
       clearMarks();
       popover?.remove();

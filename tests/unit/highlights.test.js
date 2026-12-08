@@ -6,7 +6,6 @@ import {
   isTextCharacter,
   isWhitespace,
   surroundingText,
-  textIncludingBreaks,
   visibleText,
 } from '../../src/ui/highlights.js';
 import { installDOM } from './_dom.js';
@@ -159,19 +158,18 @@ describe('highlight helpers', () => {
     expect(isTextCharacter(' ')).toBe(true);
     expect(isTextCharacter('\n')).toBe(false);
     expect(isTextCharacter('\t')).toBe(false);
-    expect(isTextCharacter('/')).toBe(false);
+    expect(isTextCharacter('/')).toBe(true);
     expect(isWhitespace(' ')).toBe(true);
     expect(isWhitespace('\n')).toBe(true);
     expect(isWhitespace('a')).toBe(false);
   });
 
-  test('reads text with line breaks and image alt text', () => {
+  test('uses only chapter DOM text for paintable anchors', () => {
     const dom = installDOM();
     try {
       const host = dom.window.document.createElement('div');
       host.innerHTML = 'one<br>two<img alt="lamp">.';
-      expect(textIncludingBreaks(host)).toBe('one\ntwolamp.');
-      expect(visibleText(host)).toBe('onetwolamp.');
+      expect(visibleText(host)).toBe('onetwo.');
     } finally {
       dom.restore();
     }
@@ -194,7 +192,7 @@ describe('highlight helpers', () => {
   test('generates sortable, unique-looking ids', () => {
     const first = generateHighlightId(1000, 0.5);
     const second = generateHighlightId(1001, 0.5);
-    expect(first).toMatch(/^hl_[0-9a-z]+_[0-9a-z]+$/);
+    expect(first).toMatch(/^hl-[0-9a-z]+-[0-9a-z]+$/);
     expect(first).not.toBe(second);
   });
 
@@ -319,7 +317,7 @@ describe('highlights controller', () => {
       quote,
       chapterHref: 'chapters/one.xhtml',
     });
-    expect(record.id).toMatch(/^hl_/);
+    expect(record.id).toMatch(/^hl-/);
     expect(marks(root)).toHaveLength(1);
     expect(marks(root)[0].textContent).toBe(quote);
 
@@ -360,6 +358,34 @@ describe('highlights controller', () => {
     active.controller.refresh();
     await flush();
     expect(marks(root).map((mark) => mark.textContent)).toEqual(['Beta Gamma']);
+  });
+
+  test('anchors text after an image and keeps Unicode offsets and punctuation', async () => {
+    const library = makeLibrary();
+    const emoji = String.fromCodePoint(0x1f680);
+    const chapters = [
+      { title: 'Maps', content: '<p>' + emoji + ' <img alt="Map">Open /read.</p>' },
+    ];
+    const { root, window } = boot({ library, chapters });
+    await flush();
+
+    const paragraph = root.querySelector('p');
+    const target = paragraph.lastChild;
+    const quote = 'Open /read';
+    selectText(window, target, 0, target, quote.length);
+    dispatch(root, 'mouseup');
+    await flush();
+    click(findByAction(window.document.getElementById('highlight-popover'), 'save'));
+    await flush();
+
+    expect(library.calls.save[0]).toMatchObject({
+      quote,
+      startOffset: 3,
+      endOffset: 3 + quote.length,
+      prefix: emoji + ' ',
+      suffix: '.',
+    });
+    expect(marks(root).map((mark) => mark.textContent)).toEqual([quote]);
   });
 
   test('reports storage problems instead of silently pretending to save', async () => {
