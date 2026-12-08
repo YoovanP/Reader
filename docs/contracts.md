@@ -61,10 +61,10 @@ Library methods return promises. `listBooks()` returns lightweight summaries sor
 
 ```js
 // HighlightRecord
-{ id, bookId, chapterIndex, chapterHref?, startOffset, endOffset, quote, prefix?, suffix?, createdAt }
+{ id, bookId, chapterIndex, chapterHref?, startOffset, endOffset, quote, prefix?, suffix?, createdAt, note?, color? }
 ```
 
-Anchor offsets use UTF-16 indices into the sanitized chapter's text in document order. Store the quote and optional surrounding text as plain text to confirm a match when navigating. Sidebar entries can still show their quote if the chapter content changed. Markdown export includes existing notes in reader order and uses a local Blob download.
+Anchor offsets use UTF-16 indices into the sanitized chapter's DOM text in document order, skipping line breaks and control whitespace. Store the quote and optional surrounding text as plain text to confirm a match when navigating. Sidebar entries can still show their quote if the chapter content changed. A highlight can carry a plain-text note of up to 2,000 UTF-16 code units and a color of yellow, green, blue, or pink. Markdown export includes existing notes in reader order and uses a local Blob download.
 
 Keep `AppState` and the existing setting/progress keys and normalization, including per-book and per-chapter progress. Preserve the v2 reader-state shape and present-day CSS variables such as `--accent-base`.
 
