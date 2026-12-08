@@ -970,7 +970,7 @@ async function seedFullState() {
     suffix: ' after',
     note: 'Keep for later',
     color: 'green',
-    createdAt: 1_700_004_000,
+    createdAt: 1_700_004_000.5,
   });
   await putHighlight({
     id: makeHighlightId(1_700_005_000, 0.5),
@@ -1003,6 +1003,7 @@ describe('backup export/import', () => {
     expect(backup.highlights).toContainEqual(
       expect.objectContaining({
         id: ids.fileHighlight.id,
+        createdAt: 1_700_004_000.5,
         note: 'Keep for later',
         color: 'green',
       }),

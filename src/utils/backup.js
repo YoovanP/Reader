@@ -570,7 +570,7 @@ function validateHighlight(highlight, label, bookIds) {
   const normalized = normalizeHighlight(record);
   if (
     !normalized ||
-    !validTime(record.createdAt) ||
+    record.createdAt !== normalized.createdAt ||
     ['quote', 'chapterHref', 'prefix', 'suffix', 'note', 'color'].some(
       (field) => record[field] !== normalized[field],
     )
