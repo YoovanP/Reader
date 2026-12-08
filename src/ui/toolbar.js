@@ -49,6 +49,7 @@ export function init(rootEl, context = {}) {
   const { state = AppState, actions = {} } = context || {};
   const stateRef = state && typeof state === 'object' ? state : AppState;
   const readerActions = actions || {};
+  const managedModes = readerActions.manageModeBindings === true;
   const root = queryRoot(rootEl);
   const win = viewOf(rootEl) || (typeof window === 'undefined' ? null : window);
   const doc = root?.ownerDocument || (typeof document === 'undefined' ? null : document);
@@ -818,7 +819,7 @@ export function init(rootEl, context = {}) {
   });
 
   // ROT controls keep their existing hooks.
-  if (typeof initROTMode === 'function') {
+  if (!managedModes && typeof initROTMode === 'function') {
     initROTMode(
       () => {
         if (stateRef.mode !== 'rot') {
@@ -851,6 +852,7 @@ export function init(rootEl, context = {}) {
 
   // Intro chapter links route through goToHref.
   on(readerArea(), 'click', (event) => {
+    if (event.defaultPrevented) return;
     const link = event.target?.closest?.('a');
     const href = link?.getAttribute('href');
     if (!href) {
@@ -875,39 +877,42 @@ export function init(rootEl, context = {}) {
     updateProgress(pct);
 
     if (settings().traversalMode === 'scroll') {
-      syncContinuousChapterFromScroll(area);
+      if (!managedModes) syncContinuousChapterFromScroll(area);
       if (settings().chapterMode === 'divided') {
         setChapterScroll(stateRef.currentChapter, area.scrollTop);
       }
     }
-    scheduleProgressSave();  }, { passive: true });
-
-  // Paged snapping and swipe gestures.
-  on(readerArea(), 'scroll', () => {
-    schedulePagedSnap();
+    scheduleProgressSave();
   }, { passive: true });
 
-  on(readerArea(), 'touchstart', (event) => {
-    if (settings().traversalMode === 'scroll' || event.touches.length !== 1) {
-      return;
-    }
-    pagedTouchStartX = event.touches[0].clientX;
-    pagedTouchStartY = event.touches[0].clientY;
-  }, { passive: true });
+  if (!managedModes) {
+    // Paged snapping and swipe gestures.
+    on(readerArea(), 'scroll', () => {
+      schedulePagedSnap();
+    }, { passive: true });
 
-  on(readerArea(), 'touchend', (event) => {
-    if (settings().traversalMode === 'scroll' || !event.changedTouches.length) {
-      return;
-    }
-    const touch = event.changedTouches[0];
-    const dx = touch.clientX - pagedTouchStartX;
-    const dy = touch.clientY - pagedTouchStartY;
-    if (Math.abs(dx) < 42 || Math.abs(dx) < Math.abs(dy) * 1.25) {
-      schedulePagedSnap(undefined, 30);
-      return;
-    }
-    pageHorizontal(dx < 0 ? 'right' : 'left');
-  }, { passive: true });
+    on(readerArea(), 'touchstart', (event) => {
+      if (settings().traversalMode === 'scroll' || event.touches.length !== 1) {
+        return;
+      }
+      pagedTouchStartX = event.touches[0].clientX;
+      pagedTouchStartY = event.touches[0].clientY;
+    }, { passive: true });
+
+    on(readerArea(), 'touchend', (event) => {
+      if (settings().traversalMode === 'scroll' || !event.changedTouches.length) {
+        return;
+      }
+      const touch = event.changedTouches[0];
+      const dx = touch.clientX - pagedTouchStartX;
+      const dy = touch.clientY - pagedTouchStartY;
+      if (Math.abs(dx) < 42 || Math.abs(dx) < Math.abs(dy) * 1.25) {
+        schedulePagedSnap(undefined, 30);
+        return;
+      }
+      pageHorizontal(dx < 0 ? 'right' : 'left');
+    }, { passive: true });
+  }
 
   // Flush progress when the page is hidden.
   on(win, 'pagehide', () => {
@@ -934,6 +939,14 @@ export function init(rootEl, context = {}) {
 
     const target = event.target;
     if (target?.closest?.('input, textarea, select, button, [contenteditable="true"]')) {
+      return;
+    }
+
+    if (
+      managedModes &&
+      stateRef.mode === 'rsvp' &&
+      [' ', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)
+    ) {
       return;
     }
 
