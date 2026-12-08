@@ -968,6 +968,8 @@ async function seedFullState() {
     quote: 'a highlighted phrase',
     prefix: 'before ',
     suffix: ' after',
+    note: 'Keep for later',
+    color: 'green',
     createdAt: 1_700_004_000,
   });
   await putHighlight({
@@ -998,6 +1000,13 @@ describe('backup export/import', () => {
     expect(backup.highlights).toHaveLength(2);
     expect(backup.highlights).toContainEqual(ids.fileHighlight);
     expect(backup.highlights).toContainEqual(expect.objectContaining({ bookId: ids.pasteId }));
+    expect(backup.highlights).toContainEqual(
+      expect.objectContaining({
+        id: ids.fileHighlight.id,
+        note: 'Keep for later',
+        color: 'green',
+      }),
+    );
     expect(json).not.toContain('sk-device-secret');
     expect(json).not.toContain('handle');
 
@@ -1321,6 +1330,16 @@ describe('backup import validation', () => {
     await expectRejected(
       mutate((h) => {
         h.extra = 'field';
+      }),
+    );
+    await expectRejected(
+      mutate((h) => {
+        h.note = 'a'.repeat(2001);
+      }),
+    );
+    await expectRejected(
+      mutate((h) => {
+        h.color = 'custom';
       }),
     );
     await expectRejected(JSON.stringify({ ...valid, settings: { fontSize: 18, apiKey: 'sk' } }));

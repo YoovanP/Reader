@@ -189,6 +189,8 @@ export function normalizeProgressPatch(value) {
 
 export const MAX_HIGHLIGHT_QUOTE_LENGTH = 20000;
 export const MAX_HIGHLIGHT_CONTEXT_LENGTH = 2000;
+const MAX_HIGHLIGHT_NOTE_LENGTH = 2000;
+const HIGHLIGHT_COLORS = new Set(['yellow', 'green', 'blue', 'pink']);
 
 function optionalPlainText(value, maxLength) {
   if (typeof value !== 'string') {
@@ -259,6 +261,13 @@ export function normalizeHighlight(value, { now = Date.now() } = {}) {
   if (suffix !== undefined) {
     normalized.suffix = suffix;
   }
+  const note = optionalPlainText(value.note, MAX_HIGHLIGHT_NOTE_LENGTH);
+  if (note !== undefined) {
+    normalized.note = note;
+  }
+  if (HIGHLIGHT_COLORS.has(value.color)) {
+    normalized.color = value.color;
+  }
 
   return normalized;
 }
@@ -274,6 +283,8 @@ export const HIGHLIGHT_FIELDS = Object.freeze([
   'prefix',
   'suffix',
   'createdAt',
+  'note',
+  'color',
 ]);
 
 // Highlight IDs are opaque URL-safe tokens; generated IDs are unique enough

@@ -25,7 +25,7 @@
  *   ],
  *   "highlights": [
  *     { "id", "bookId", "chapterIndex", "chapterHref"?, "startOffset", "endOffset",
- *       "quote", "prefix"?, "suffix"?, "createdAt" }
+ *       "quote", "prefix"?, "suffix"?, "createdAt", "note"?, "color"? }
  *   ]
  * }
  * ```
@@ -46,6 +46,7 @@ import {
   normalizeSettings,
 } from './storage.js';
 import {
+  HIGHLIGHT_FIELDS,
   LibraryDB,
   isForbiddenObjectKey,
   isRecord,
@@ -111,18 +112,6 @@ const BOOK_FIELDS = [
   'rsvpIndex',
   'progressPercent',
   'lastReadAt',
-];
-const HIGHLIGHT_FIELDS = [
-  'id',
-  'bookId',
-  'chapterIndex',
-  'chapterHref',
-  'startOffset',
-  'endOffset',
-  'quote',
-  'prefix',
-  'suffix',
-  'createdAt',
 ];
 
 // ── Primitive checks ─────────────────────────────────────────────────────────
@@ -582,7 +571,7 @@ function validateHighlight(highlight, label, bookIds) {
   if (
     !normalized ||
     !validTime(record.createdAt) ||
-    ['quote', 'chapterHref', 'prefix', 'suffix'].some(
+    ['quote', 'chapterHref', 'prefix', 'suffix', 'note', 'color'].some(
       (field) => record[field] !== normalized[field],
     )
   ) {
