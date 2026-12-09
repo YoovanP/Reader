@@ -207,5 +207,3 @@ export function render(readerState = null) {
 }
 
 export { getChapterHTML };
-
-

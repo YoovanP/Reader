@@ -904,6 +904,3 @@ export function getReaderState() {
 }
 
 export { createReaderState, isContinuous, isDivided, isPaged, isRtl, chapterTitle };
-
-
-
