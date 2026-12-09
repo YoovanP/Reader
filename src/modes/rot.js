@@ -373,6 +373,7 @@ let activeView = null;
  * @returns {{ unmount(): void, sync(): void, renderMode(): void }}
  */
 export function mount(container, chapter, state) {
+  if (!container?.ownerDocument) return null;
   unmount();
 
   const appState = state && typeof state === 'object' ? state : AppState;
@@ -462,6 +463,7 @@ export function mount(container, chapter, state) {
   }
 
   function sync() {
+    if (!mounted) return;
     const rot = currentRot();
     const level = clampIntensity(rot.intensity);
     rot.intensity = level;
@@ -483,6 +485,7 @@ export function mount(container, chapter, state) {
   }
 
   function renderMode() {
+    if (!mounted) return;
     renderChapterInto();
     sync();
   }
@@ -538,14 +541,23 @@ function bindLegacyControls(doc, onApply, onRestore) {
     legacyBinding.onRestore = onRestore;
     return;
   }
-  const win = doc.defaultView;
+  legacyBinding?.dispose();
   const listeners = [];
   const listen = (element, type, handler) => {
     if (!element) return;
     element.addEventListener(type, handler);
     listeners.push([element, type, handler]);
   };
-  const binding = { doc, onApply, onRestore, listeners };
+  const binding = {
+    doc,
+    onApply,
+    onRestore,
+    dispose() {
+      for (const [element, type, handler] of listeners) {
+        element.removeEventListener(type, handler);
+      }
+    },
+  };
   legacyBinding = binding;
 
   doc.querySelectorAll('.rot-pill').forEach((btn) => {
@@ -570,17 +582,7 @@ function bindLegacyControls(doc, onApply, onRestore) {
     binding.onRestore?.();
   });
 
-  // Release the previous document's listeners if this is a fresh DOM.
-  const previous = win;
-  if (previous) {
-    previous.addEventListener?.('pagehide', () => {
-      if (legacyBinding !== binding) return;
-      for (const [element, type, handler] of listeners) {
-        element.removeEventListener(type, handler);
-      }
-      legacyBinding = null;
-    });
-  }
+
 }
 
 export function initROTMode(onApply, onRestore) {

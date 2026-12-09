@@ -579,6 +579,23 @@ describe('RSVP mount', () => {
     expect(AppState.rsvp.playing).toBe(false);
   });
 
+  it('keeps an unmounted RSVP handle inert', () => {
+    const container = document.createElement('div');
+    const state = createChapterState();
+    const handle = mountRSVP(container, state.chapters[0], state);
+    handle.unmount();
+    const saved = { ...state.rsvp };
+
+    expect(handle.toggle()).toBe(false);
+    handle.skip(2);
+    handle.setWPM(450);
+    handle.engine.play();
+    handle.engine.setText('Another chapter');
+    vi.advanceTimersByTime(1000);
+    expect(state.rsvp).toEqual(saved);
+    expect(container.childNodes).toHaveLength(0);
+  });
+
   it('flushes debounced progress on debounce, pagehide and unmount', () => {
     const saveSpy = vi.spyOn(storageModule, 'saveRsvpState');
     let writes = 0;
@@ -883,6 +900,17 @@ describe('ROT mount', () => {
     skibidi.click();
     expect(skibidi.getAttribute('aria-pressed')).toBe('true');
     expect(outputs().at(-1)).toBe(applied);
+  });
+
+  it('ignores stale ROT render calls after unmount', () => {
+    const { container, state } = rotFixture();
+    const old = mountROT(container, state.chapters[0], state);
+    old.unmount();
+    const callCount = state.render.mock.calls.length;
+    old.sync();
+    old.renderMode();
+    expect(state.render).toHaveBeenCalledTimes(callCount);
+    expect(container.hasAttribute('data-rot-active')).toBe(false);
   });
 
   it('applies and restores, keeping the callback payload shape stable', () => {

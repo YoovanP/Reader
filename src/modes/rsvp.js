@@ -145,6 +145,7 @@ export class RSVPEngine {
     this.lastWord = '';
     this.playing = false;
     this.timerId = null;
+    this.destroyed = false;
     this.index = clampWordIndex(this.progress.index, this.words.length);
   }
 
@@ -178,6 +179,7 @@ export class RSVPEngine {
    * word while play/pause, skip and speed changes still save.
    */
   commit(event = 'seed') {
+    if (this.destroyed) return;
     this.progress.wpm = this.wpm;
     if (this.saveCheckpoint(event)) {
       this.onPersist(true);
@@ -186,6 +188,7 @@ export class RSVPEngine {
 
   /** Shows the word at `index`; with `advance`, moves the cursor past it. */
   preview(index, { advance = false, event = 'seed' } = {}) {
+    if (this.destroyed) return;
     const store = this.progress;
     if (this.words.length === 0) {
       this.index = 0;
@@ -217,6 +220,7 @@ export class RSVPEngine {
   }
 
   play() {
+    if (this.destroyed) return false;
     if (this.playing) {
       return true;
     }
@@ -283,7 +287,7 @@ export class RSVPEngine {
 
   /** Flushes pending progress synchronously. */
   saveNow() {
-    this.onPersist(false);
+    if (!this.destroyed) this.onPersist(false);
   }
 
   /** Stops playback and flushes the position; safe to call when stopped. */
@@ -307,6 +311,7 @@ export class RSVPEngine {
   }
 
   skip(delta) {
+    if (this.destroyed) return;
     const numeric = Number(delta);
     const offset = Number.isFinite(numeric) ? Math.trunc(numeric) : 0;
     const resumePlayback = this.playing;
@@ -327,6 +332,7 @@ export class RSVPEngine {
   }
 
   setWPM(wpm) {
+    if (this.destroyed) return this.wpm;
     this.wpm = clampWPM(wpm);
     this.commit('wpm');
     if (this.playing) {
@@ -337,6 +343,7 @@ export class RSVPEngine {
 
   /** Replaces the text; playback stops. Returns true when no words remain. */
   setText(text) {
+    if (this.destroyed) return this.words.length === 0;
     this.stop('text');
     this.words = tokenize(text);
     this.index = clampWordIndex(this.progress.index, this.words.length);
@@ -344,8 +351,9 @@ export class RSVPEngine {
     return this.words.length === 0;
   }
 
-  /** Stops playback and releases the pending timer. */
+  /** Permanently stops playback and releases the pending timer. */
   destroy() {
+    this.destroyed = true;
     this.clearTimer();
     this.playing = false;
   }
@@ -704,6 +712,7 @@ export function mount(container, chapter, state) {
   currentWpm = engine.wpm;
   const store = engine.progress;
   const setWPM = (wpm) => {
+    if (token.dead) return currentWpm;
     currentWpm = engine.setWPM(wpm);
     updateWPMInputs(container, currentWpm);
     refresh(engine);
@@ -777,6 +786,7 @@ export function mount(container, chapter, state) {
     destroy: teardown,
     engine,
     sync: () => {
+      if (token.dead) return;
       updatePlayButton(container, engine.playing);
       updateWPMInputs(container, currentWpm);
     },
@@ -813,14 +823,16 @@ export function getEngine() {
  * the legacy pagehide/visibility listeners so they can be released too.
  */
 function bindLegacyControls() {
-  if (legacyView && legacyView.boundRoot === document) {
+  const doc = document;
+  if (legacyView && legacyView.boundRoot === doc) {
     return;
   }
   // A previous document (tests, re-init) must not keep its listeners.
+  legacyView?.engine?.destroy();
   legacyView?.release?.();
   const listeners = [];
   const listen = (id, type, handler) => {
-    const element = document.getElementById(id);
+    const element = doc.getElementById(id);
     if (!element) return;
     element.addEventListener(type, handler);
     listeners.push([element, type, handler]);
@@ -831,16 +843,16 @@ function bindLegacyControls() {
   listen('rsvp-wpm', 'input', (event) => setLegacyWPM(event.target.value));
   const win = window;
   win.addEventListener('pagehide', onPageHide);
-  document.addEventListener('visibilitychange', onVisibilityChange);
+  doc.addEventListener('visibilitychange', onVisibilityChange);
   legacyView = {
     engine: null,
-    boundRoot: document,
+    boundRoot: doc,
     release: () => {
       for (const [element, type, handler] of listeners) {
         element.removeEventListener(type, handler);
       }
       win.removeEventListener('pagehide', onPageHide);
-      document.removeEventListener('visibilitychange', onVisibilityChange);
+      doc.removeEventListener('visibilitychange', onVisibilityChange);
     },
   };
 }
@@ -874,7 +886,7 @@ export function initRSVPMode(text) {
   if (legacyView.engine) {
     const current = legacyView.engine;
     const nextWords = tokenize(source);
-    current.destroy();
+    current.stop();
     if (current.words.join(' ') !== nextWords.join(' ')) {
       current.words = nextWords;
       current.index = clampWordIndex(AppState.rsvp.index, nextWords.length);
