@@ -4,6 +4,7 @@ import {
   deleteLibraryItem,
   getLibraryItem,
   getLibraryItems,
+  makeFileId,
   updateLibraryProgress as patchLibraryProgress,
 } from '../utils/library.js';
 import { findElement, listen, queryRoot, viewOf } from './dom.js';
@@ -42,25 +43,26 @@ export function compareBookIdentity(record = {}, candidate = {}) {
   const expectedModified = uintOf(record.lastModified);
   const actualModified = uintOf(candidate.lastModified);
 
-  if (
-    !expectedName ||
-    !actualName ||
-    expectedSize === null ||
-    actualSize === null ||
-    expectedModified === null ||
-    actualModified === null
-  ) {
-    // Without a complete identity there is nothing to verify against.
+  if (!actualName || actualSize === null || actualModified === null) {
     return 'unverifiable';
   }
+
+  const hasCompleteIdentity = Boolean(expectedName && expectedSize !== null && expectedModified !== null);
+  const storedName = hasCompleteIdentity ? expectedName : nameOf(record.fileName);
   if (
-    expectedName.toLowerCase() !== actualName.toLowerCase() ||
-    expectedSize !== actualSize ||
-    expectedModified !== actualModified
+    (storedName && storedName.toLowerCase() !== actualName.toLowerCase()) ||
+    (expectedSize !== null && expectedSize !== actualSize) ||
+    (expectedModified !== null && expectedModified !== actualModified)
   ) {
     return 'mismatch';
   }
-  return 'same';
+  if (hasCompleteIdentity) {
+    return 'same';
+  }
+
+  // Older rows may carry the complete file identity only in their key.
+  const candidateId = makeFileId(candidate);
+  return record.id === candidateId || record.fileId === candidateId ? 'same' : 'unverifiable';
 }
 
 function formatBytes(bytes = 0) {

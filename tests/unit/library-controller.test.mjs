@@ -416,6 +416,22 @@ describe('ui/library reopen: legacy metadata-only books', () => {
 });
 
 describe('ui/library reopen: position guard and lifecycle', () => {
+  it('restores progress when a legacy record proves identity through its file ID', async () => {
+    const record = { ...legacyRecord(), size: undefined, lastModified: undefined };
+    const openFile = mockFn(() => Promise.resolve(true));
+    const { controller, library } = await setup({ record, actions: { openFile } });
+    const file = makeFileLike();
+
+    const pending = controller.openItem(record.id, { locate: true });
+    await answerInput(file);
+    await pending;
+
+    expect(openFile).toHaveBeenCalledWith(file, { libraryItem: record });
+    expect(library.compareBookIdentity({ ...record, size: SIZE + 1 }, file)).toBe('mismatch');
+    expect(library.compareBookIdentity({ ...record, id: 'legacy-unknown' }, file)).toBe('unverifiable');
+    controller.destroy();
+  });
+
   it('does not restore a position for a file whose identity is unverifiable', async () => {
     const record = { ...legacyRecord(), size: undefined, lastModified: undefined };
     const handle = makeHandle();
