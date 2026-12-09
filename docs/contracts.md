@@ -105,11 +105,11 @@ The integration baseline removed the legacy AI UI and stubs. The requested Wave 
 ```js
 export const KeyManager = { get, save, clear };
 // get(provider) -> string | null
-// save(provider, value, persist = true)
-// clear(provider)
+// save(provider, value, persist = true) -> boolean
+// clear(provider) -> boolean
 ```
 
-Preserve the `readrot-key-` storage prefix and load existing session keys before local keys. Saving a key clears the other storage slot. A blank value or `clear` clears both. Provider keys stay in browser storage and are excluded from backup, logs, and `AppState`.
+Preserve the `readrot-key-` storage prefix and load existing session keys before local keys. Saving a key clears the other storage slot. A blank value or `clear` clears both. `save` and `clear` return `true` when the operation completes. If either returns `false`, reread the stored key before updating the UI. Provider keys stay in browser storage and are excluded from backup, logs, and `AppState`.
 
 Implement the provider-specific streaming request in `src/ai/slopify.js`. Accept an abort signal, process bounded chapter chunks, and prevent stale streams from updating a newly selected chapter or mode. Prompt the user explicitly to start a request and present provider errors in the reader UI. The selected provider receives the selected chapter text and its own key. Document that behavior in the README.
 
