@@ -404,6 +404,30 @@ describe('sanitizer gate', () => {
     expect(classic.sanitizeForInsertion('', {})).toBe('');
   });
 
+  it('preserves ordinary publisher IDs that would collide with DOM properties', async () => {
+    const { classic } = await importModes();
+    const DOMPurify = {
+      sanitize(markup) {
+        const template = document.createElement('template');
+        template.innerHTML = markup;
+        for (const element of template.content.querySelectorAll('[id="title"], [id="action"]')) {
+          element.removeAttribute('id');
+        }
+        return template.innerHTML;
+      },
+    };
+    const markup = '<a href="#title">Back</a><p id="title">Heading</p>'
+      + '<a href="#action">Next</a><p id="action">Footnote</p>'
+      + '<p data-readrot-publisher-id="forged">Text</p>';
+    const sanitized = document.createElement('template');
+    sanitized.innerHTML = classic.sanitizeForInsertion(markup, { DOMPurify });
+    for (const link of sanitized.content.querySelectorAll('a')) {
+      expect(sanitized.content.querySelector(link.getAttribute('href'))).not.toBeNull();
+    }
+    expect(sanitized.content.querySelector('[id$="forged"]')).toBeNull();
+    expect(sanitized.content.querySelector('[data-readrot-publisher-id]')).toBeNull();
+  });
+
   it('scopes same- and cross-chapter fragments and preserves sanitized illustrations', async () => {
     const { classic } = await importModes();
     const state = readerState({

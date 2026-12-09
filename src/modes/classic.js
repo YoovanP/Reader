@@ -19,6 +19,7 @@ export const CHAPTER_PANEL_PREFIX = 'chapter-panel-';
 
 const BOOK_ID_PREFIX = 'user-content-';
 const BIONIC_MARKER = 'aria-readrot-bionic-focus';
+const PUBLISHER_ID = 'data-readrot-publisher-id';
 const PURIFY_CONFIG = {
   USE_PROFILES: { html: true },
   SANITIZE_DOM: true,
@@ -85,8 +86,12 @@ function parseInertMarkup(markup) {
 }
 
 /** Enforce the shared reader URL and element policy on all sanitizer output. */
-export function scrubReaderMarkup(markup, preserveEmphasis = false) {
+export function scrubReaderMarkup(markup, preserveEmphasis = false, restorePublisherIds = false) {
   const prepared = parseInertMarkup(markup);
+  for (const element of prepared.content.querySelectorAll('[' + PUBLISHER_ID + ']')) {
+    if (restorePublisherIds) element.setAttribute('id', element.getAttribute(PUBLISHER_ID));
+    element.removeAttribute(PUBLISHER_ID);
+  }
   prepared.content.querySelectorAll('[' + BIONIC_MARKER + ']').forEach((element) => {
     element.removeAttribute(BIONIC_MARKER);
   });
@@ -169,20 +174,35 @@ export function createSanitizer(purifier) {
   if (typeof purifier?.sanitize !== 'function') {
     return null;
   }
-  return (markup) => purifier.sanitize(markup, PURIFY_CONFIG);
+  return (markup) => {
+    // Keep publisher IDs inert until the output is validated and namespaced.
+    // Values such as "title" collide with DOM properties when left in id.
+    const prepared = parseInertMarkup(markup);
+    for (const element of prepared.content.querySelectorAll('[' + PUBLISHER_ID + '], [id]')) {
+      element.removeAttribute(PUBLISHER_ID);
+      if (element.hasAttribute('id')) {
+        element.setAttribute(PUBLISHER_ID, element.getAttribute('id'));
+        element.removeAttribute('id');
+      }
+    }
+    return purifier.sanitize(prepared.innerHTML, PURIFY_CONFIG);
+  };
 }
 
 function cleanMarkup(html, options, preserveEmphasis = false) {
   if (typeof html !== 'string' || !html.trim() || !hasDOM()) {
     return '';
   }
-  const sanitize = options.sanitizeHTML ?? createSanitizer(resolveDOMPurify(options));
+  const injectedSanitize = options.sanitizeHTML;
+  const sanitize = injectedSanitize ?? createSanitizer(resolveDOMPurify(options));
   if (typeof sanitize !== 'function') {
     return '';
   }
   try {
     const cleaned = sanitize(html);
-    return typeof cleaned === 'string' ? scrubReaderMarkup(cleaned, preserveEmphasis) : '';
+    return typeof cleaned === 'string'
+      ? scrubReaderMarkup(cleaned, preserveEmphasis, !injectedSanitize)
+      : '';
   } catch (_error) {
     return '';
   }
