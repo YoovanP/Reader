@@ -10,6 +10,59 @@ import { findElement, listen, queryRoot, viewOf } from './dom.js';
 import { hideOverlay, showOverlay } from './overlay.js';
 import { confirmInline } from './inline-confirm.js';
 
+const RESUME_TYPES = Object.freeze([
+  {
+    description: 'Book files',
+    accept: {
+      'application/epub+zip': ['.epub'],
+      'application/pdf': ['.pdf'],
+      'text/plain': ['.txt', '.md', '.markdown'],
+      'text/html': ['.html', '.htm'],
+    },
+  },
+]);
+const RESUME_ACCEPT = '.pdf,.epub,.txt,.md,.markdown,.rtf,.html,.htm,.xml,.json,.log,.csv';
+
+const uintOf = (value) => {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+};
+
+const nameOf = (value) => (typeof value === 'string' ? value : '');
+
+/**
+ * Compares a freshly read device file with the stored record.
+ * Size and last-modified must match exactly; the name is compared
+ * case-insensitively because some platforms change its case on disk.
+ */
+export function compareBookIdentity(record = {}, candidate = {}) {
+  const expectedName = nameOf(record.fileName || record.title);
+  const actualName = nameOf(candidate.name);
+  const expectedSize = uintOf(record.size);
+  const actualSize = uintOf(candidate.size);
+  const expectedModified = uintOf(record.lastModified);
+  const actualModified = uintOf(candidate.lastModified);
+
+  if (
+    !expectedName ||
+    !actualName ||
+    expectedSize === null ||
+    actualSize === null ||
+    expectedModified === null ||
+    actualModified === null
+  ) {
+    // Without a complete identity there is nothing to verify against.
+    return 'unverifiable';
+  }
+  if (
+    expectedName.toLowerCase() !== actualName.toLowerCase() ||
+    expectedSize !== actualSize ||
+    expectedModified !== actualModified
+  ) {
+    return 'mismatch';
+  }
+  return 'same';
+}
+
 function formatBytes(bytes = 0) {
   if (!bytes) return '';
   const units = ['B', 'KB', 'MB', 'GB'];
@@ -44,6 +97,7 @@ function getLibraryProgressLabel(item) {
  * - getHistory() / removeHistory(id) / clearHistory() persistence overrides
  *   (defaults to the shared library CRUD)
  * - updateProgress(id, patch) persistence override
+ * - fileHandleDB reads and saves device-local handles for metadata-only records
  * - openFile(file, options) and openPastedText(text, title, options) to resume
  *   (default: publish `readrot:resume-file` / `readrot:resume-paste` events)
  * - readProgress() -> { chapter, scrollTop, rsvpIndex } for the visible reader
@@ -64,6 +118,8 @@ export function init(rootEl, context = {}) {
   let progressTimer = null;
   let suppressDepth = 0;
   let disposed = false;
+  let openSequence = 0;
+  let cancelPicker = null;
   let pendingConfirm = null;
   const suppressed = () => suppressDepth > 0;
 
@@ -72,6 +128,32 @@ export function init(rootEl, context = {}) {
   const count = byId('library-count');
   const clearBtn = byId('clear-library-btn');
   const trigger = byId('library-trigger');
+  const loadIndicator = byId('load-indicator');
+  const feedback = doc?.createElement('p');
+  if (feedback && list?.parentNode) {
+    feedback.className = 'library-feedback';
+    feedback.setAttribute('role', 'status');
+    feedback.hidden = true;
+    list.parentNode.insertBefore(feedback, list);
+  }
+  let pickerMessage = '';
+  function setFeedback(text, notify = false) {
+    if (feedback) {
+      feedback.textContent = text;
+      feedback.hidden = !text;
+    }
+    if (notify) actions.onStatus?.(text);
+  }
+  function showPickerMessage(text) {
+    if (loadIndicator) {
+      if (text || loadIndicator.textContent === pickerMessage) {
+        loadIndicator.textContent = text;
+        loadIndicator.classList.toggle('hidden', !text);
+      }
+    }
+    pickerMessage = text;
+    setFeedback(text);
+  }
 
   const isEnabled = () => settings().historyEnabled !== false;
   const book = () => stateRef.book || null;
@@ -179,12 +261,16 @@ export function init(rootEl, context = {}) {
         </div>
         <div class="library-item-actions">
           <button class="library-open" type="button">Open</button>
+          ${item.kind !== 'paste' && !item.blob ? '<button class="library-relocate" type="button">Locate file…</button>' : ''}
           <button class="library-delete" type="button">Delete</button>
         </div>
       `;
       row.querySelector('.library-item-title').textContent = item.title || item.fileName || 'Untitled';
       row.querySelector('.library-open').addEventListener('click', () => {
         openItem(item.id);
+      });
+      row.querySelector('.library-relocate')?.addEventListener('click', () => {
+        openItem(item.id, { locate: true });
       });
       row.querySelector('.library-delete').addEventListener('click', (event) => {
         removeItemInline(item, event.currentTarget);
@@ -258,58 +344,146 @@ export function init(rootEl, context = {}) {
   };
 
   // --- open / resume --------------------------------------------------------
-  async function openItem(id) {
-    let item = null;
-    try {
-      item = await getItem(id);
-    } catch (error) {
-      console.error('Failed to open History item.', error);
+  function pickWithInput() {
+    const input = doc.createElement('input');
+    input.type = 'file';
+    input.accept = RESUME_ACCEPT;
+    input.className = 'library-reopen-input';
+    input.hidden = true;
+    doc.body.appendChild(input);
+    return new Promise((resolve) => {
+      const finish = (file) => {
+        input.remove();
+        cancelPicker = null;
+        resolve(file);
+      };
+      cancelPicker = () => finish(null);
+      input.addEventListener('change', () => finish(input.files?.[0] ?? null), { once: true });
+      input.addEventListener('cancel', cancelPicker, { once: true });
+      input.click();
+    });
+  }
+
+  async function pickFile(current) {
+    if (typeof win.showOpenFilePicker === 'function') {
+      try {
+        const [handle] = await win.showOpenFilePicker({ id: 'readrot-resume', multiple: false, types: RESUME_TYPES });
+        return handle && current() ? { file: await handle.getFile(), handle } : null;
+      } catch (error) {
+        if (error?.name === 'AbortError') return null;
+        // The standard file input also works when native picker permission is denied.
+      }
+    }
+    return current() ? { file: await pickWithInput() } : null;
+  }
+
+  async function fileForItem(item, locate, current) {
+    const store = actions.fileHandleDB;
+    const key = item.fileId || item.id;
+    const title = item.title || item.fileName || 'this book';
+    if (!locate && item.blob instanceof win.Blob) {
+      return {
+        file: new win.File([item.blob], item.fileName || title, {
+          type: item.mimeType || item.blob.type || 'application/octet-stream',
+          lastModified: item.lastModified ?? Date.now(),
+        }),
+        resume: true,
+      };
     }
 
-    if (!item) {
-      actions.onStatus?.('This History item could not be found.');
-      await renderLibrary();
+    let prompt = 'Locate "' + title + '" to resume this book.';
+    if (!locate && store?.getHandle) {
+      try {
+        const record = await store.getHandle(key);
+        const handle = record?.handle || record;
+        let permission = await handle?.queryPermission?.({ mode: 'read' });
+        if (permission === 'prompt' && current()) {
+          permission = await handle.requestPermission?.({ mode: 'read' });
+        }
+        if (handle && current() && (permission === 'granted' || permission === undefined)) {
+          const file = await handle.getFile();
+          if (compareBookIdentity(item, file) === 'same') return { file, resume: true };
+          prompt = 'The saved file for "' + title + '" changed on disk. Locate it again to continue.';
+        } else if (handle) {
+          prompt = 'Read access to "' + title + '" was not granted. Locate the file to continue.';
+        }
+      } catch (_error) {
+        // A missing or revoked device handle is recoverable through Locate file.
+      }
+    } else if (!locate && !store?.getHandle) {
+      prompt = 'This browser cannot reopen saved files automatically. Locate "' + title + '" to continue.';
+    }
+    if (!current()) return null;
+    showPickerMessage(prompt);
+    const selected = await pickFile(current);
+    if (!current() || !selected?.file) return null;
+    const identity = compareBookIdentity(item, selected.file);
+    if (identity === 'mismatch') {
+      setFeedback('The selected file does not match "' + title + '". Its saved position was kept.', true);
       return null;
     }
-
-    if (isEnabled()) {
-      hideOverlay(overlay);
+    if (identity === 'same' && selected.handle && store?.saveHandle) {
+      try {
+        await store.saveHandle(key, selected.handle);
+      } catch (_error) {
+        // This file remains readable when handle persistence is unavailable.
+      }
     }
-    // Resuming must not overwrite the stored progress with an empty reader.
-    suppressDepth += 1;
+    return { file: selected.file, resume: identity === 'same' };
+  }
 
+  async function openItem(id, { locate = false } = {}) {
+    if (disposed || !isEnabled()) return null;
+    const generation = ++openSequence;
+    const current = () => !disposed && generation === openSequence;
+    cancelPicker?.();
+    const title = (item) => item.title || item.fileName || 'this History item';
+    suppressDepth += 1;
     try {
+      const item = await getItem(id);
+      if (!current()) return null;
+      if (!item) {
+        setFeedback('This History item could not be found.', true);
+        await renderLibrary();
+        return null;
+      }
+      let opened;
       if (item.kind === 'paste') {
-        if (typeof item.textContent !== 'string') {
-          throw new Error('The saved pasted-text payload is missing.');
-        }
-        if (typeof actions.openPastedText === 'function') {
-          await actions.openPastedText(item.textContent, item.title || 'Pasted Text', { libraryItem: item });
+        if (typeof item.textContent !== 'string') throw new Error('The saved pasted text is missing.');
+        if (actions.openPastedText) {
+          opened = await actions.openPastedText(item.textContent, item.title || 'Pasted Text', { libraryItem: item });
         } else {
           emit('readrot:resume-paste', { item });
         }
       } else {
-        if (!(item.blob instanceof win.Blob)) {
-          throw new Error('The saved file payload is missing.');
-        }
-        const file = new win.File([item.blob], item.fileName || item.title || 'book', {
-          type: item.mimeType || 'application/octet-stream',
-          lastModified: item.lastModified || Date.now(),
-        });
-        if (typeof actions.openFile === 'function') {
-          await actions.openFile(file, { libraryItem: item });
+        const resolved = await fileForItem(item, locate, current);
+        if (!current() || !resolved) return null;
+        const options = resolved.resume ? { libraryItem: item } : { resume: false };
+        if (actions.openFile) {
+          opened = await actions.openFile(resolved.file, options);
         } else {
-          emit('readrot:resume-file', { file, item });
+          emit('readrot:resume-file', { file: resolved.file, item: options.libraryItem });
         }
       }
+      if (!current()) return null;
+      if (opened === false) {
+        setFeedback('Could not open "' + title(item) + '". The saved position was kept.', true);
+        return null;
+      }
+      setFeedback('');
+      hideOverlay(overlay);
       return item;
-    } catch (error) {
-      console.error('Failed to open History item.', error);
-      actions.onStatus?.('Could not open this History item.');
+    } catch (_error) {
+      if (current()) setFeedback('Could not open this History item.', true);
       return null;
     } finally {
-      suppressDepth = Math.max(0, suppressDepth - 1);
-      scheduleProgressUpdate(0);
+      // Clear only our own loading message. An error can remain in History.
+      if (current() && loadIndicator?.textContent === pickerMessage) {
+        loadIndicator.textContent = '';
+        loadIndicator.classList.add('hidden');
+      }
+      suppressDepth -= 1;
+      if (current()) scheduleProgressUpdate(0);
     }
   }
 
@@ -423,6 +597,7 @@ export function init(rootEl, context = {}) {
     },
     requestClear: clearInline,
     openItem,
+    relocate: (id) => openItem(id, { locate: true }),
     scheduleProgressUpdate,
     flushProgress: flush,
     /** Hides the trigger and closes the overlay when History is disabled. */
@@ -448,6 +623,8 @@ export function init(rootEl, context = {}) {
     },
     destroy() {
       disposed = true;
+      cancelPicker?.();
+      feedback?.remove();
       clearTimeout(progressTimer);
       progressTimer = null;
       cancelPendingConfirm();
