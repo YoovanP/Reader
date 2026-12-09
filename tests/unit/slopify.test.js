@@ -773,22 +773,61 @@ describe('streamSlopify error normalization', () => {
   it.each([
     ['openai', 'content_filter', 'BLOCKED'],
     ['openrouter', 'error', 'SERVER'],
-  ])('reports failed %s completion status %s', async (provider, finishReason, code) => {
-    const body = controlledBody();
-    const { fetchImpl } = streamingFetch([body]);
-    const onChunk = vi.fn();
-    body.push(sseFrame(openAIChunk('Partial', finishReason)) + sseFrame('[DONE]'));
-    body.close();
+    ['gemini', 'SPII', 'BLOCKED'],
+    ['gemini', 'OTHER', 'INCOMPLETE'],
+  ])(
+    'does not let a later stop overwrite failed %s completion status %s',
+    async (provider, finishReason, code) => {
+      const body = controlledBody();
+      const { fetchImpl } = streamingFetch([body]);
+      const onChunk = vi.fn();
+      const event = (text, reason) =>
+        provider === 'gemini'
+          ? geminiChunk(text, { finishReason: reason })
+          : openAIChunk(text, reason);
+      body.push(sseFrame(event('Partial', null)));
+      body.push(
+        sseFrame(event('Filtered text', finishReason)) +
+          sseFrame(event('', 'stop')) +
+          sseFrame('[DONE]'),
+      );
+      body.close();
+      await expect(
+        streamSlopify({
+          provider,
+          text: PROMPT,
+          getKey: keyFor(),
+          fetchImpl,
+          onChunk,
+        }),
+      ).rejects.toMatchObject({ code, provider });
+      expect(onChunk.mock.calls.map(([text, info]) => [text, info.status])).toEqual([
+        ['Partial', 'chunk'],
+      ]);
+    },
+  );
+
+  it('unlocks an injected reader even if cancel throws', async () => {
+    const reader = {
+      read: vi.fn(async () => ({
+        done: false,
+        value: encoder.encode(sseFrame(openAIChunk('Complete', 'stop')) + sseFrame('[DONE]')),
+      })),
+      cancel: vi.fn(() => {
+        throw new Error('Synthetic cleanup failure');
+      }),
+      releaseLock: vi.fn(),
+    };
     await expect(
       streamSlopify({
-        provider,
+        provider: 'openai',
         text: PROMPT,
         getKey: keyFor(),
-        fetchImpl,
-        onChunk,
+        fetchImpl: async () => ({ ok: true, body: { getReader: () => reader } }),
       }),
-    ).rejects.toMatchObject({ code, provider });
-    expect(onChunk.mock.calls.map(([, info]) => info.status)).toEqual(['chunk']);
+    ).resolves.toBe('Complete');
+    expect(reader.cancel).toHaveBeenCalledOnce();
+    expect(reader.releaseLock).toHaveBeenCalledOnce();
   });
 
   it('stops before requesting more parts after an empty part', async () => {

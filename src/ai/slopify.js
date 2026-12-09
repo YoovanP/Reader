@@ -333,14 +333,12 @@ function applyGeminiEvent(event, state) {
   }
   const candidate = Array.isArray(event.candidates) ? event.candidates[0] : null;
   if (!candidate) return;
+  checkFinishReason(candidate.finishReason, 'gemini');
   const parts = candidate.content?.parts;
   if (Array.isArray(parts)) {
     for (const part of parts) {
       if (typeof part?.text === 'string' && part.text) state.emit(part.text);
     }
-  }
-  if (candidate.finishReason) {
-    state.finishReason = candidate.finishReason;
   }
 }
 
@@ -349,12 +347,9 @@ function applyChatEvent(event, state) {
     throw providerError(state.provider, 200, event.error);
   }
   const choice = Array.isArray(event.choices) ? event.choices[0] : null;
+  checkFinishReason(choice?.finish_reason, state.provider);
   const content = choice?.delta?.content;
   if (typeof content === 'string' && content) state.emit(content);
-  const finish = choice?.finish_reason;
-  if (finish && finish !== 'null') {
-    state.finishReason = finish;
-  }
 }
 
 const BLOCKED_FINISH_REASONS = new Set([
@@ -363,8 +358,30 @@ const BLOCKED_FINISH_REASONS = new Set([
   'RECITATION',
   'BLOCKLIST',
   'PROHIBITED_CONTENT',
+  'SPII',
+  'IMAGE_SAFETY',
+  'IMAGE_PROHIBITED_CONTENT',
 ]);
-const TRUNCATED_FINISH_REASONS = new Set(['length', 'MAX_TOKENS', 'LENGTH']);
+
+function checkFinishReason(reason, provider) {
+  if (
+    !reason ||
+    reason === 'stop' ||
+    reason === 'STOP' ||
+    reason === 'null' ||
+    reason === 'FINISH_REASON_UNSPECIFIED'
+  )
+    return;
+
+  // A terminal provider failure cannot be superseded by a later stop frame.
+  if (BLOCKED_FINISH_REASONS.has(reason)) {
+    throw new SlopifyError('BLOCKED', ERROR_MESSAGES.BLOCKED, { provider });
+  }
+  if (reason === 'error') {
+    throw new SlopifyError('SERVER', ERROR_MESSAGES.SERVER, { provider, retryable: true });
+  }
+  throw new SlopifyError('INCOMPLETE', ERROR_MESSAGES.INCOMPLETE, { provider });
+}
 
 function providerError(provider, status, body) {
   const detail = body && typeof body === 'object' ? body.error || body : null;
@@ -519,7 +536,6 @@ async function requestPart({
   const state = {
     provider,
     done: false,
-    finishReason: null,
     text: '',
     emit(chunk) {
       state.text += chunk;
@@ -567,27 +583,21 @@ async function requestPart({
     // Cancel first: this unblocks a pending read with `done` without aborting
     // the request under a normal finish.
     try {
-      const released = reader.cancel?.();
-      if (released && typeof released.catch === 'function') released.catch(() => {});
+      const cancelled = reader.cancel?.();
+      if (cancelled && typeof cancelled.catch === 'function') cancelled.catch(() => {});
+    } catch {
+      // Still release the lock if an injected reader throws during cancel.
+    }
+    try {
       reader.releaseLock?.();
     } catch {
-      // Reader already released.
+      // The reader may already have released its lock.
     }
     if (!state.done) controller.abort(signal?.reason);
   }
 
   throwIfAborted(signal, provider);
 
-  const finishReason = state.finishReason;
-  if (finishReason && BLOCKED_FINISH_REASONS.has(finishReason)) {
-    throw new SlopifyError('BLOCKED', ERROR_MESSAGES.BLOCKED, { provider });
-  }
-  if (finishReason && TRUNCATED_FINISH_REASONS.has(finishReason)) {
-    throw new SlopifyError('INCOMPLETE', ERROR_MESSAGES.INCOMPLETE, { provider });
-  }
-  if (finishReason === 'error') {
-    throw new SlopifyError('SERVER', ERROR_MESSAGES.SERVER, { provider, retryable: true });
-  }
   if (!state.text.trim()) {
     throw new SlopifyError('EMPTY_RESPONSE', ERROR_MESSAGES.EMPTY_RESPONSE, { provider });
   }
