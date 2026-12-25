@@ -147,21 +147,43 @@ mark.reader-highlight-focus { outline: 2px solid var(--accent, var(--accent-base
 .highlights-status { margin: 0; font-size: 0.8rem; opacity: 0.85; }
 .highlights-status:empty { display: none; }
 .highlights-sidebar {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 65;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  max-width: min(var(--reading-width, 680px), calc(100% - 2rem));
-  margin: 0.5rem auto 0;
-  padding: 0.85rem;
-  border: 1px solid var(--border, var(--border-color, rgba(127, 127, 127, 0.4)));
-  border-radius: 8px;
+  width: min(360px, 92vw);
+  margin: 0;
+  padding: 0.9rem;
+  border-left: 1px solid var(--border, var(--border-color, rgba(127, 127, 127, 0.4)));
   background: var(--surface, var(--surface-color, Canvas));
   color: var(--text, var(--text-color, CanvasText));
+  box-shadow: -12px 0 36px rgba(0, 0, 0, 0.38);
 }
 .highlights-sidebar.hidden { display: none; }
+.highlights-filters { display: flex; flex-direction: column; gap: 6px; }
+.highlights-search {
+  width: 100%;
+  font: inherit;
+  font-size: 0.85rem;
+  padding: 0.35rem 0.6rem;
+  border: 1px solid var(--border, var(--border-color, rgba(127, 127, 127, 0.4)));
+  border-radius: var(--radius, 6px);
+  background: transparent;
+  color: inherit;
+}
+.highlights-color-filters { display: flex; flex-wrap: wrap; gap: 4px; }
+.highlights-color-filters button { font-size: 0.75rem; min-height: 28px; padding: 2px 8px; }
+.highlights-color-filters button[aria-pressed='true'] {
+  border-color: var(--accent, var(--accent-base, currentColor));
+  color: var(--accent, var(--accent-base, currentColor));
+}
 .highlights-sidebar-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .highlights-sidebar-header h3 { margin: 0; }
-.highlights-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: 60vh; overflow-y: auto; }
+.highlights-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; flex: 1; min-height: 0; overflow-y: auto; }
 .highlight-entry { display: flex; flex-direction: column; gap: 2px; padding: 6px; border-radius: 8px; background: rgba(127, 127, 127, 0.08); }
 .highlight-entry-body.jump { display: flex; flex-direction: column; gap: 2px; padding: 0; border: 0; background: none; text-align: left; }
 .highlight-entry .highlight-quote { white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -382,6 +404,8 @@ function createController(rootEl, state, actions) {
   let styleElement = null;
   let preview = null;
   let focusTimer = null;
+  let filterColor = 'all';
+  let filterQuery = '';
   const downloadUrls = new Set();
   const removals = [];
 
@@ -510,6 +534,38 @@ function createController(rootEl, state, actions) {
       makeButton('Close', 'close-highlights'),
     );
 
+    const filters = doc.createElement('div');
+    filters.className = 'highlights-filters';
+    const searchInput = doc.createElement('input');
+    searchInput.type = 'search';
+    searchInput.className = 'highlights-search';
+    searchInput.placeholder = 'Filter highlights...';
+    searchInput.setAttribute('aria-label', 'Filter highlights');
+    searchInput.addEventListener('input', () => {
+      filterQuery = searchInput.value.trim().toLowerCase();
+      renderSidebar();
+    });
+    const colorRow = doc.createElement('div');
+    colorRow.className = 'highlights-color-filters';
+    colorRow.setAttribute('role', 'group');
+    colorRow.setAttribute('aria-label', 'Filter by color');
+    for (const color of ['all', 'yellow', 'green', 'blue', 'pink']) {
+      const btn = doc.createElement('button');
+      btn.type = 'button';
+      btn.dataset.filterColor = color;
+      btn.textContent = color[0].toUpperCase() + color.slice(1);
+      btn.setAttribute('aria-pressed', String(color === filterColor));
+      btn.addEventListener('click', () => {
+        filterColor = color;
+        for (const chip of colorRow.querySelectorAll('button')) {
+          chip.setAttribute('aria-pressed', String(chip.dataset.filterColor === filterColor));
+        }
+        renderSidebar();
+      });
+      colorRow.append(btn);
+    }
+    filters.append(searchInput, colorRow);
+
     const list = doc.createElement('ul');
     list.className = 'highlights-list';
 
@@ -528,9 +584,9 @@ function createController(rootEl, state, actions) {
 
     rootEl.prepend(host);
     rootEl.append(aside);
-    aside.append(header, statusElement, actionsRow, list);
+    aside.append(header, statusElement, actionsRow, filters, list);
 
-    sidebar = { aside, header, actionsRow, list, host, toggle };
+    sidebar = { aside, header, actionsRow, filters, list, host, toggle };
     return sidebar;
   }
 
@@ -1555,16 +1611,26 @@ function createController(rootEl, state, actions) {
     if (exportButton) {
       exportButton.disabled = ordered.length === 0;
     }
-    if (!ordered.length) {
+    const visible = ordered.filter((h) => {
+      if (filterColor !== 'all' && (h.color || 'yellow') !== filterColor) return false;
+      if (filterQuery) {
+        const hay = `${h.quote || ''} ${h.note || ''}`.toLowerCase();
+        if (!hay.includes(filterQuery)) return false;
+      }
+      return true;
+    });
+    if (!visible.length) {
       const empty = doc.createElement('li');
       empty.className = 'highlight-empty';
       empty.textContent = loadFailed
         ? 'Highlights could not be loaded.'
-        : 'No highlights yet. Select text in the reader to add one.';
+        : ordered.length
+          ? 'No highlights match this filter.'
+          : 'No highlights yet. Select text in the reader to add one.';
       list.append(empty);
       return;
     }
-    for (const highlight of ordered) {
+    for (const highlight of visible) {
       const item = doc.createElement('li');
       item.className = 'highlight-entry';
       item.dataset.highlightId = highlight.id;

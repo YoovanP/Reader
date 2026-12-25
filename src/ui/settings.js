@@ -313,6 +313,26 @@ export function init(rootEl, context = {}) {
 
   on(byId('fullscreen-btn-setting'), 'click', () => actions.onFullscreen?.());
 
+  const PRESETS = {
+    paper: { theme: 'light', readerBg: '#faf7f2', fontColor: '#1e1b18', accentColor: '#8b5e34' },
+    sepia: { theme: 'light', readerBg: '#f4ecd8', fontColor: '#3b2f23', accentColor: '#8a5a2b' },
+    'warm-dark': { theme: 'dark', readerBg: '#161411', fontColor: '#e8dfd1', accentColor: '#c8a96e' },
+    oled: { theme: 'dark', readerBg: '#000000', fontColor: '#e5e5e5', accentColor: '#c8a96e' },
+  };
+  root?.querySelectorAll?.('[data-preset]').forEach((btn) => {
+    on(btn, 'click', () => {
+      const preset = PRESETS[btn.dataset.preset];
+      if (!preset) return;
+      Object.assign(settings(), preset);
+      saveSettings();
+      syncControls();
+      applySettingsToDOM();
+      settingsDirty = false;
+      setApplyButtonState();
+      actions.onSettingsChange?.({ field: 'preset', value: btn.dataset.preset, applied: true });
+    });
+  });
+
   // --- backup import/export (injected) -------------------------------------
   const backupHost = panel || root;
   const sectionFor = (id) => {

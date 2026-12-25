@@ -210,8 +210,9 @@ function cleanMarkup(html, options, preserveEmphasis = false) {
 
 /** Returns chapter markup safe for insertion, or an empty string on failure. */
 export function sanitizeForInsertion(html, options = {}) {
-  const safe = cleanMarkup(html, asObject(options));
-  return safe ? scopeChapterAnchors(safe) : '';
+  const opts = asObject(options);
+  const safe = cleanMarkup(html, opts);
+  return safe ? scopeChapterAnchors(safe, opts.chapterIndex, opts.chapters) : '';
 }
 
 /* ------------------------------------------------------------------------- */

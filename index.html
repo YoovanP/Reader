@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdnjs.cloudflare.com https://cdn.jsdelivr.net; worker-src 'self' blob: https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' blob: data:; connect-src 'self' https:; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdnjs.cloudflare.com https://cdn.jsdelivr.net; worker-src 'self' blob: https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' blob: data:; connect-src 'self' https:; object-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="theme-color" content="#101010">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -19,7 +19,6 @@
   <script src="https://cdn.jsdelivr.net/npm/epubjs@0.3.93/dist/epub.min.js" integrity="sha384-ZqmkDa/1AGF4SKdSmXgEG+3G+Gsb6yNqUSq2Mqp0jDf1GWk+UY5eNbEd7hgwiywI" crossorigin="anonymous"></script>
 
   <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.5.1/purify.min.js" integrity="sha384-0wW2WsM7JTc/TTsxe+kNSzU+dvZH64ADzDeTAofsegjyZ0zHFqR13c2PNlRYidAV" crossorigin="anonymous"></script>
-  <link href="https://fonts.googleapis.com/css2?family=Lora:ital,wght@0,400;0,600;1,400&family=JetBrains+Mono:wght@400;500&family=Playfair+Display:wght@700&display=swap" rel="stylesheet">
 
   <link rel="stylesheet" href="styles/tokens.css">
   <link rel="stylesheet" href="styles/layout.css">
@@ -48,6 +47,16 @@
             <option value="dark">Dark</option>
             <option value="light">Light</option>
           </select>
+        </div>
+
+        <div class="setting-row">
+          <label>Quick Presets</label>
+          <div class="preset-grid" role="group" aria-label="Reading theme presets">
+            <button type="button" data-preset="paper">Paper Light</button>
+            <button type="button" data-preset="sepia">Sepia</button>
+            <button type="button" data-preset="warm-dark">Warm Dark</button>
+            <button type="button" data-preset="oled">OLED Black</button>
+          </div>
         </div>
 
         <div class="setting-row inline">
@@ -190,7 +199,11 @@
 
         <div class="spacer"></div>
 
-        <button id="hide-toolbar-btn" title="Hide reader UI">Hide UI</button>
+        <button id="tts-toggle" type="button" aria-expanded="false" aria-controls="tts-controls" aria-label="Read aloud" title="Toggle read aloud">
+          <span class="compact-icon" aria-hidden="true">♪</span>
+          <span class="compact-label">Listen</span>
+        </button>
+        <button id="hide-toolbar-btn" title="Hide reader UI (T)">Hide UI</button>
         <button id="fullscreen-btn" title="Toggle fullscreen">Fullscreen</button>
         <span id="load-indicator" class="hidden" role="status" aria-live="polite">Loading...</span>
       </header>
@@ -211,9 +224,14 @@
         <div id="rsvp-reader"><span id="rsvp-word"></span></div>
       </section>
 
+      <div id="rot-dock" class="hidden"></div>
+
       <nav id="chapter-nav" class="hidden" aria-label="Chapter navigation">
         <button id="prev-chapter" title="Previous chapter">Prev</button>
-        <span id="chapter-indicator">No chapter</span>
+        <span class="chapter-meta">
+          <span id="chapter-indicator">No chapter</span>
+          <span id="reading-eta"></span>
+        </span>
         <button id="next-chapter" title="Next chapter">Next</button>
       </nav>
 
@@ -321,7 +339,7 @@
     </div>
   </div>
 
-  <button id="restore-toolbar-btn" title="Show reader UI">Show UI</button>
+  <button id="restore-toolbar-btn" title="Show reader UI (T)">Show UI</button>
 
   <script type="module" src="src/main.js"></script>
 </body>

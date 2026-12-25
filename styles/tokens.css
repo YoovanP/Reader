@@ -1,3 +1,51 @@
+@font-face {
+  font-family: 'Lora';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('../fonts/lora-400-normal.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Lora';
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url('../fonts/lora-600-normal.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Lora';
+  font-style: italic;
+  font-weight: 400;
+  font-display: swap;
+  src: url('../fonts/lora-400-italic.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'JetBrains Mono';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('../fonts/jetbrains-mono-400-normal.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'JetBrains Mono';
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url('../fonts/jetbrains-mono-500-normal.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Playfair Display';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url('../fonts/playfair-display-700-normal.woff2') format('woff2');
+}
+
 :root {
   --bg: #0f0f0f;
   --surface: #1a1a1a;
@@ -283,6 +331,7 @@ body.hide-toolbar #restore-toolbar-btn {
   min-width: 0;
   min-height: 0;
   position: relative;
+  background: var(--bg);
 }
 
 #toolbar {
@@ -296,6 +345,23 @@ body.hide-toolbar #restore-toolbar-btn {
   padding-left: max(0.85rem, env(safe-area-inset-left));
   padding-right: max(0.85rem, env(safe-area-inset-right));
   flex-wrap: wrap;
+}
+
+.preset-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.4rem;
+}
+
+.preset-grid button {
+  font-size: 0.8rem;
+  min-height: 34px;
+  padding: 0.3rem 0.5rem;
+}
+
+#tts-toggle[aria-expanded='true'] {
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 #toolbar button,

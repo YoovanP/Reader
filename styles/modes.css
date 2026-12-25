@@ -146,9 +146,46 @@
   background: transparent;
 }
 
-#chapter-indicator {
+#rot-dock {
+  flex-shrink: 0;
+  width: 100%;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+}
+
+#rot-dock.hidden {
+  display: none;
+}
+
+#rot-dock #rot-controls {
+  display: flex;
+  border-top: 0;
+}
+
+#rot-controls input[type='range'] {
+  width: 160px;
+  max-width: 220px;
+}
+
+.chapter-meta {
   flex: 1;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  line-height: 1.2;
+}
+
+#reading-eta {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
+#reading-eta:empty {
+  display: none;
+}
+
+#chapter-indicator {
   text-align: center;
   font-size: 0.9rem;
   color: var(--text-muted);
@@ -321,6 +358,18 @@
   #settings-btn {
     padding-inline: 0;
     justify-content: center;
+  }
+
+  #tts-toggle {
+    flex: 0 0 44px;
+    width: 44px;
+    min-width: 44px;
+    padding-inline: 0;
+    justify-content: center;
+  }
+
+  #tts-toggle .compact-label {
+    display: none;
   }
 
   #hide-toolbar-btn,

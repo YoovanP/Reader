@@ -329,6 +329,8 @@ export function init(rootEl, context = {}) {
         notice = `${parsed.warnings.length} PDF ${pageWord} had no selectable text and may be incomplete. Image-only pages are shown when possible.`;
       } else if (ext === 'pdf') {
         notice = `${normalized.length} PDF pages are ready. Use Contents or Prev/Next to move through the document.`;
+      } else if (ext === 'epub' && parsed.warnings?.length) {
+        notice = parsed.warnings.join(' ');
       }
       setReaderNotice(notice);
 

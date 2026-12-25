@@ -79,7 +79,76 @@ function hasReadableText(content) {
  * archive. Only supported image types are resolved; every created URL belongs
  * to the attempt's owner, which releases whatever no kept chapter claims.
  */
-async function resolveEpubResources(html, bookOrZip, baseDir, owner) {
+function buildImageWarnings(diagnostics) {
+  const warnings = [];
+  if (diagnostics.blockedRemote > 0) {
+    const n = diagnostics.blockedRemote;
+    warnings.push(`${n} remote ${n === 1 ? 'image was' : 'images were'} blocked for privacy.`);
+  }
+  if (diagnostics.strippedUnsupported > 0) {
+    const n = diagnostics.strippedUnsupported;
+    warnings.push(
+      `${n} unsupported ${n === 1 ? 'image' : 'images'} (such as SVG) ${n === 1 ? 'was' : 'were'} omitted.`,
+    );
+  }
+  if (diagnostics.unresolved > 0) {
+    const n = diagnostics.unresolved;
+    warnings.push(
+      `${n} embedded ${n === 1 ? 'image' : 'images'} could not be found in this EPUB.`,
+    );
+  }
+  return warnings;
+}
+
+function createImageDiagnostics() {
+  return { blockedRemote: 0, strippedUnsupported: 0, unresolved: 0 };
+}
+
+function findZipEntryCaseInsensitive(zip, candidate) {
+  if (!zip?.files) return null;
+  const target = candidate.replace(/^\/+/, '').toLowerCase();
+  const key = Object.keys(zip.files).find((k) => k.replace(/^\/+/, '').toLowerCase() === target);
+  return key ? zip.file(key) : null;
+}
+
+async function resolveArchiveBlob(bookOrZip, fullPath) {
+  const decoded = safeDecodeURIComponent(fullPath);
+  const candidates = new Set([fullPath, decoded]);
+  if (bookOrZip.archive && typeof bookOrZip.archive.getBlob === 'function') {
+    const opfDir = bookOrZip.path?.directory ? String(bookOrZip.path.directory).replace(/\/+$/, '') : '';
+    for (const c of [...candidates]) {
+      const stripped = c.replace(/^\/+/, '');
+      candidates.add(stripped);
+      candidates.add(`/${stripped}`);
+      if (opfDir && !stripped.startsWith(`${opfDir}/`)) {
+        const joined = joinPath(opfDir, stripped);
+        candidates.add(joined);
+        candidates.add(`/${joined}`);
+      }
+    }
+    const hint = supportedImageType(fullPath) || undefined;
+    for (const candidate of candidates) {
+      try {
+        const blob = await bookOrZip.archive.getBlob(candidate, hint);
+        if (blob) return blob;
+      } catch (_) {
+        // Try next normalized archive path variant.
+      }
+    }
+    return null;
+  }
+  if (typeof bookOrZip.file === 'function') {
+    for (const candidate of candidates) {
+      const file = bookOrZip.file(candidate) || findZipEntryCaseInsensitive(bookOrZip, candidate);
+      if (file) {
+        return file.async('blob');
+      }
+    }
+  }
+  return null;
+}
+
+async function resolveEpubResources(html, bookOrZip, baseDir, owner, diagnostics = createImageDiagnostics()) {
   const container = document.createElement('div');
   container.innerHTML = html;
   const created = [];
@@ -87,7 +156,17 @@ async function resolveEpubResources(html, bookOrZip, baseDir, owner) {
   const images = container.querySelectorAll('img');
   for (const img of images) {
     const src = img.getAttribute('src');
-    if (!src || src.includes('://') || src.startsWith('data:')) {
+    if (!src) {
+      diagnostics.strippedUnsupported += 1;
+      img.remove();
+      continue;
+    }
+    if (/^(?:https?:|\/\/)/i.test(src.trim())) {
+      diagnostics.blockedRemote += 1;
+      img.remove();
+      continue;
+    }
+    if (src.startsWith('data:')) {
       continue;
     }
 
@@ -95,30 +174,26 @@ async function resolveEpubResources(html, bookOrZip, baseDir, owner) {
     const fullPath = joinPath(baseDir, resourcePath);
     let found = false;
     try {
-      let blob;
-      // Handle epub.js Archive
-      if (bookOrZip.archive && typeof bookOrZip.archive.getBlob === 'function') {
-        blob = await bookOrZip.archive.getBlob(fullPath, supportedImageType(fullPath) || undefined);
-      } else if (typeof bookOrZip.file === 'function') {
-        // Handle JSZip
-        const file = bookOrZip.file(fullPath) || bookOrZip.file(safeDecodeURIComponent(fullPath));
-        if (file) {
-          blob = await file.async('blob');
-        }
-      }
-
+      const blob = await resolveArchiveBlob(bookOrZip, fullPath);
       const mediaType = supportedImageType(fullPath, blob?.type || '');
-      const imageBlob = mediaType ? typedBlob(blob, mediaType) : null;
-      if (imageBlob && typeof URL.createObjectURL === 'function') {
-        const url = URL.createObjectURL(imageBlob);
-        // Register the URL at once and before anything else can throw: from
-        // here the attempt owns it, so a later failure revokes it.
-        owner.urls.add(url);
-        created.push(url);
-        img.src = url;
-        found = true;
+      if (blob && !mediaType) {
+        diagnostics.strippedUnsupported += 1;
+      } else if (blob && mediaType && typeof URL.createObjectURL === 'function') {
+        const imageBlob = typedBlob(blob, mediaType);
+        if (imageBlob) {
+          const url = URL.createObjectURL(imageBlob);
+          // Register the URL at once and before anything else can throw: from
+          // here the attempt owns it, so a later failure revokes it.
+          owner.urls.add(url);
+          created.push(url);
+          img.src = url;
+          found = true;
+        }
+      } else {
+        diagnostics.unresolved += 1;
       }
     } catch (e) {
+      diagnostics.unresolved += 1;
       console.warn('Failed to resolve image', fullPath, e);
     }
 
@@ -304,6 +379,7 @@ async function parseWithEpubJs(arrayBuffer, onProgress, owner) {
     const toc = flattenToc(book.navigation?.toc || []);
     const bookTitle = getEpubJsBookTitle(book);
     const chapters = [];
+    const diagnostics = createImageDiagnostics();
     const spineItems = getSpineItems(book);
 
     for (let i = 0; i < spineItems.length; i++) {
@@ -314,6 +390,9 @@ async function parseWithEpubJs(arrayBuffer, onProgress, owner) {
         const html = loaded.html;
         if (html) {
           const bodyContent = extractBodyHtml(html);
+          if (/<\s*svg\b/i.test(bodyContent)) {
+            diagnostics.strippedUnsupported += 1;
+          }
           const inertSource = sanitizeHTML(bodyContent, {
             allowRelativeImages: true,
             allowBlobImages: false,
@@ -321,7 +400,7 @@ async function parseWithEpubJs(arrayBuffer, onProgress, owner) {
           const baseDir = loaded.href.includes('/')
             ? loaded.href.slice(0, loaded.href.lastIndexOf('/'))
             : '';
-          const resolved = await resolveEpubResources(inertSource, book, baseDir, owner);
+          const resolved = await resolveEpubResources(inertSource, book, baseDir, owner, diagnostics);
           const safe = sanitizeHTML(resolved.html);
           const readable = hasReadableText(safe);
 
@@ -363,12 +442,14 @@ async function parseWithEpubJs(arrayBuffer, onProgress, owner) {
       }
     }
 
+    const warnings = buildImageWarnings(diagnostics);
     return {
       chapters,
       toc: chapters.map((chapter, idx) => ({
         label: chapter.title,
         chapterIndex: idx,
       })),
+      ...(warnings.length ? { warnings } : {}),
     };
   } finally {
     if (typeof book.destroy === 'function') {
@@ -515,6 +596,7 @@ async function parseWithJsZip(arrayBuffer, onProgress, owner) {
   );
 
   const chapters = [];
+  const diagnostics = createImageDiagnostics();
   for (let i = 0; i < spineNodes.length; i++) {
     const idref = spineNodes[i].getAttribute('idref');
     const item = manifest[idref || ''];
@@ -556,12 +638,15 @@ async function parseWithJsZip(arrayBuffer, onProgress, owner) {
 
     const html = await file.async('text');
     const body = extractBodyHtml(html);
+    if (/<\s*svg\b/i.test(body)) {
+      diagnostics.strippedUnsupported += 1;
+    }
     const inertSource = sanitizeHTML(body, {
       allowRelativeImages: true,
       allowBlobImages: false,
     });
     const chapterDir = fullPath.includes('/') ? fullPath.slice(0, fullPath.lastIndexOf('/')) : '';
-    const resolved = await resolveEpubResources(inertSource, zip, chapterDir, owner);
+    const resolved = await resolveEpubResources(inertSource, zip, chapterDir, owner, diagnostics);
     const safe = sanitizeHTML(resolved.html);
     const readable = hasReadableText(safe);
 
@@ -581,12 +666,14 @@ async function parseWithJsZip(arrayBuffer, onProgress, owner) {
     }
   }
 
+  const warnings = buildImageWarnings(diagnostics);
   return {
     chapters,
     toc: chapters.map((chapter, idx) => ({
       label: chapter.title,
       chapterIndex: idx,
     })),
+    ...(warnings.length ? { warnings } : {}),
   };
 }
 

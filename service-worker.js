@@ -1,4 +1,4 @@
-const CACHE_NAME = 'readrot-v19';
+const CACHE_NAME = 'readrot-v20';
 
 const APP_SHELL = [
   './',
@@ -8,6 +8,12 @@ const APP_SHELL = [
   './icons/readrot-192.png',
   './icons/readrot-512.png',
   './icons/readrot.svg',
+  './fonts/jetbrains-mono-400-normal.woff2',
+  './fonts/jetbrains-mono-500-normal.woff2',
+  './fonts/lora-400-italic.woff2',
+  './fonts/lora-400-normal.woff2',
+  './fonts/lora-600-normal.woff2',
+  './fonts/playfair-display-700-normal.woff2',
   './styles/tokens.css',
   './styles/layout.css',
   './styles/modes.css',
