@@ -423,11 +423,13 @@ function flushShared(engine) {
   }
 }
 
-/** Pagehide/visibilitychange: flush whichever store the active engine owns. */
-function flushCurrentStore() {
-  if (activeView?.engine) {
-    persistNow(activeView.engine.progress);
-  } else if (legacyView?.engine) {
+/**
+ * Pagehide/visibilitychange for the legacy binding: flush the legacy store.
+ * The mounted view owns per-instance listeners that flush its own store, so
+ * these shared handlers must not also flush the mounted view's store.
+ */
+function flushLegacyStore() {
+  if (legacyView?.engine) {
     persistNow(legacyView.engine.progress);
   } else {
     writeAppState();
@@ -436,12 +438,12 @@ function flushCurrentStore() {
 
 function onVisibilityChange() {
   if (document.visibilityState === 'hidden') {
-    flushCurrentStore();
+    flushLegacyStore();
   }
 }
 
 function onPageHide() {
-  flushCurrentStore();
+  flushLegacyStore();
 }
 
 // --- view + module state ---------------------------------------------------
@@ -561,6 +563,11 @@ function buildView(root, chapter) {
 }
 
 function isEditableTarget(target) {
+  // isContentEditable also catches contenteditable="plaintext-only", which the
+  // attribute selector below cannot match.
+  if (target?.isContentEditable) {
+    return true;
+  }
   return !!target?.closest?.(INTERACTIVE_SELECTOR);
 }
 
@@ -615,6 +622,12 @@ function handleKeyDown(event) {
     return;
   }
   if (isEditableTarget(event.target)) {
+    return;
+  }
+  // An open modal dialog owns the keyboard; overlays mark their open state
+  // with the `visible` class (see src/ui/overlay.js).
+  const doc = activeView.root?.ownerDocument;
+  if (doc?.querySelector?.('[role="dialog"].visible')) {
     return;
   }
   applyKey(activeView, event);
@@ -754,9 +767,21 @@ export function mount(container, chapter, state) {
   // Arrow keys adjust the slider natively; stop them reaching page shortcuts.
   listen('rsvp-wpm', 'keydown', (event) => event.stopPropagation());
 
-  window.addEventListener('pagehide', onPageHide);
-  document.addEventListener('visibilitychange', onVisibilityChange);
-  document.addEventListener('keydown', handleKeyDown);
+  // Per-view page lifecycle listeners bound to this view's own document and
+  // window. Teardown removes exactly these instances, so unmounting a mounted
+  // view can never detach the legacy binding's shared handlers (and vice
+  // versa). They flush only this view's store.
+  const doc = container.ownerDocument;
+  const win = doc.defaultView || window;
+  const onPageHide = () => persistNow(store);
+  const onVisibilityChange = () => {
+    if (doc.visibilityState === 'hidden') {
+      persistNow(store);
+    }
+  };
+  win.addEventListener('pagehide', onPageHide);
+  doc.addEventListener('visibilitychange', onVisibilityChange);
+  doc.addEventListener('keydown', handleKeyDown);
 
   const teardown = () => {
     if (token.dead) {
@@ -764,9 +789,9 @@ export function mount(container, chapter, state) {
     }
     token.dead = true;
     engine.destroy();
-    document.removeEventListener('keydown', handleKeyDown);
-    document.removeEventListener('visibilitychange', onVisibilityChange);
-    window.removeEventListener('pagehide', onPageHide);
+    doc.removeEventListener('keydown', handleKeyDown);
+    doc.removeEventListener('visibilitychange', onVisibilityChange);
+    win.removeEventListener('pagehide', onPageHide);
     for (const [element, type, handler] of listeners) {
       element.removeEventListener(type, handler);
     }

@@ -517,6 +517,64 @@ describe('RSVP mount', () => {
     expect(container.querySelector('#rsvp-play').textContent).toBe('Play');
   });
 
+  it('ignores keys from contenteditable targets via isContentEditable', () => {
+    const container = document.createElement('div');
+    const state = createChapterState();
+    mountRSVP(container, state.chapters[0], state);
+
+    const editable = document.createElement('div');
+    // jsdom does not implement isContentEditable, so stub the property the
+    // guard reads; browsers derive it from any contenteditable value,
+    // including plaintext-only, which the attribute selector cannot match.
+    Object.defineProperty(editable, 'isContentEditable', { value: true });
+    document.body.appendChild(editable);
+
+    press(' ', editable);
+    expect(container.querySelector('#rsvp-play').textContent).toBe('Play');
+  });
+
+  it('ignores page shortcuts while a modal overlay is open', () => {
+    const container = document.createElement('div');
+    const state = createChapterState();
+    mountRSVP(container, state.chapters[0], state);
+
+    const overlay = document.createElement('div');
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-modal', 'true');
+    overlay.classList.add('visible');
+    document.body.appendChild(overlay);
+
+    const blocked = press(' ');
+    expect(blocked.defaultPrevented).toBe(false);
+    expect(container.querySelector('#rsvp-play').textContent).toBe('Play');
+
+    overlay.classList.remove('visible');
+    const allowed = press(' ');
+    expect(allowed.defaultPrevented).toBe(true);
+    expect(container.querySelector('#rsvp-play').textContent).toBe('Pause');
+  });
+
+  it('keeps legacy pagehide flushing alive after a mounted view unmounts', () => {
+    installDom(`
+      <span id="rsvp-word"></span>
+      <span id="rsvp-status"></span>
+      <button id="rsvp-play"></button>
+      <span id="rsvp-wpm-label"></span>`);
+    initRSVPMode('Alpha beta gamma');
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const state = createChapterState();
+    const handle = mountRSVP(container, state.chapters[0], state);
+    handle.unmount();
+
+    // The mount used per-instance pagehide listeners, so its teardown must not
+    // have detached the legacy binding's shared listener.
+    const saveSpy = vi.spyOn(storageModule, 'saveRsvpState');
+    window.dispatchEvent(new window.Event('pagehide'));
+    expect(saveSpy).toHaveBeenCalled();
+  });
+
   it('stops document shortcuts from firing on its own controls', () => {
     const onRotToggle = vi.fn();
     document.addEventListener('keydown', (event) => {
@@ -794,9 +852,41 @@ describe('ROT deterministic transforms', () => {
     const out = applyROTTransforms(html, 100, { skibidi: true });
     expect(out).toBe('<p>The sigma sigma.</p><pre>The good man</pre><code>good</code>');
 
-    const escaped = applyROTTransforms('Use <b> and & carefully.', 100, {});
-    expect(escaped).toBe('Use &lt;b&gt; and &amp; carefully.');
     expect(applyROTTransforms(null, 50, ALL_TRANSFORMS)).toBe('');
+  });
+
+  it('keeps safe markup and strips unsafe markup when no transform applies', () => {
+    // No enabled transforms: the safe <b> is preserved and & is escaped
+    // cleanly instead of the whole string being escaped into literal tags.
+    const escaped = applyROTTransforms('Use <b> and & carefully.', 100, {});
+    expect(escaped).toBe('Use <b> and &amp; carefully.</b>');
+
+    // Unsafe tags and inline handlers are stripped by the shared sanitizer.
+    const unsafe = applyROTTransforms(
+      '<p>Hi</p><script>alert(1)</script><img src="x" onerror="alert(1)">',
+      100,
+      {},
+    );
+    expect(unsafe).toContain('<p>Hi</p>');
+    expect(unsafe).not.toContain('<script>');
+    expect(unsafe).not.toContain('onerror');
+
+    // The active transform path sanitizes before parsing too.
+    const transformed = applyROTTransforms(
+      '<p>The good man.</p><script>alert(1)</script>',
+      100,
+      { skibidi: true },
+    );
+    expect(transformed).toBe('<p>The sigma sigma.</p>');
+  });
+
+  it('preserves safe markup when every pill is off or the intensity is 0', () => {
+    // Toggling off the last active pill or zeroing the intensity must not turn
+    // sanitized HTML into literal escaped tags.
+    expect(applyROTTransforms('<p>The good man.</p>', 50, {})).toBe('<p>The good man.</p>');
+    expect(applyROTTransforms('<p>The good man.</p>', 0, ALL_TRANSFORMS)).toBe(
+      '<p>The good man.</p>',
+    );
   });
 
   it('seeded PRNG is reproducible and in [0, 1)', () => {

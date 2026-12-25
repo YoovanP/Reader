@@ -97,7 +97,7 @@ export const ROT_TRANSFORMS = Object.freeze({
 
 const TRANSFORM_KEYS = Object.freeze(Object.keys(ROT_TRANSFORMS));
 const EXCLUDED_SELECTOR = 'code, kbd, pre, samp, script, style, textarea';
-// Seeds share one bucket per 10 intensity points (see createRotSeed).
+// Seeds share one bucket per INTENSITY_BUCKET_SIZE intensity points.
 const INTENSITY_BUCKET_SIZE = 11;
 
 /** The legacy control strip order, so pills keep their known arrangement. */
@@ -192,8 +192,10 @@ export function escapeText(text) {
 }
 
 /**
- * Returns a deterministic ROT rendering of `input`. Markup is preserved with
- * its original escaping (only text nodes change); plain text is escaped.
+ * Returns a deterministic ROT rendering of `input`. The input first passes
+ * through the shared sanitizer, so allowed markup is preserved (only its text
+ * nodes change) while unsafe tags and attributes are stripped. Without a DOM
+ * the input is escaped as plain text.
  */
 export function applyROTTransforms(input, intensity, transforms) {
   if (typeof input !== 'string' || !input) {
@@ -202,12 +204,18 @@ export function applyROTTransforms(input, intensity, transforms) {
 
   const level = clampIntensity(intensity);
   const enabled = getEnabledTransforms(transforms);
+  const doc = typeof document === 'undefined' ? null : document;
+  const canParse = !!doc?.createElement && typeof doc.createTreeWalker === 'function';
+
+  // With nothing to transform the contract is still safe HTML in, safe HTML
+  // out: allowed markup stays intact and unsafe markup is stripped. Escaping
+  // the whole string here would render literal tags when the last active pill
+  // is toggled off or the intensity is set to 0 mid-session.
   if (enabled.length === 0 || level === 0) {
-    return escapeText(input);
+    return canParse ? sanitizeHTML(input) : escapeText(input);
   }
 
-  const doc = typeof document === 'undefined' ? null : document;
-  if (!doc?.createElement || typeof doc.createTreeWalker !== 'function') {
+  if (!canParse) {
     return escapeText(input);
   }
   const filter = doc.defaultView?.NodeFilter ||
@@ -217,16 +225,23 @@ export function applyROTTransforms(input, intensity, transforms) {
       FILTER_REJECT: 2,
     };
 
-  const random = createSeededRandom(createRotSeed(input, level, transforms));
-  const container = doc.createElement('div');
-  // Always parse a DOM first: text nodes are escaped lazily, so a source
-  // containing literal "<b>" still round-trips as escaped text.
-  container.innerHTML = input;
+  // Sanitize before parsing so unsafe markup never reaches a live DOM, then
+  // walk an inert <template>: its content is not rendered, so parsing cannot
+  // fire inline handlers or trigger remote loads.
+  const sanitized = sanitizeHTML(input);
+  const random = createSeededRandom(createRotSeed(sanitized, level, transforms));
+  const template = doc.createElement('template');
+  template.innerHTML = sanitized;
 
-  const walker = doc.createTreeWalker(container, filter.SHOW_TEXT, {
+  const walker = doc.createTreeWalker(template.content, filter.SHOW_TEXT, {
     acceptNode(node) {
       const parent = node.parentElement;
-      if (!parent || parent.closest(EXCLUDED_SELECTOR) || !node.nodeValue?.trim()) {
+      // Top-level text sits directly under the inert fragment and has no
+      // parent element; only element parents can match the excluded selector.
+      if (parent && parent.closest(EXCLUDED_SELECTOR)) {
+        return filter.FILTER_REJECT;
+      }
+      if (!node.nodeValue?.trim()) {
         return filter.FILTER_REJECT;
       }
       return filter.FILTER_ACCEPT;
@@ -248,7 +263,7 @@ export function applyROTTransforms(input, intensity, transforms) {
     node.nodeValue = result;
   }
 
-  return container.innerHTML;
+  return template.innerHTML;
 }
 
 /** Chapter text for ROT, preferring the untouched source. */
@@ -263,9 +278,9 @@ function chapterSource(chapter) {
 }
 
 /**
- * Renders the ROT fallback content: an escaped heading plus the chapter body.
- * The body is inserted only after the existing HTML/URL policy has run, so a
- * missing sanitizer leaves the body as plain text instead of markup.
+ * Renders the ROT fallback content: the heading as inert text plus the chapter
+ * body after the shared HTML/URL sanitizer has run, so only allowed markup
+ * reaches the innerHTML assignment.
  */
 function renderFallback(target, title, content) {
   target.textContent = '';
