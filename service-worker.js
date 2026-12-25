@@ -1,4 +1,4 @@
-const CACHE_NAME = 'readrot-v20';
+const CACHE_NAME = 'readrot-v21';
 
 const APP_SHELL = [
   './',
@@ -68,7 +68,7 @@ async function fetchAndCache(cache, request) {
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE_NAME);
-    await cache.addAll(APP_SHELL);
+    await cache.addAll(APP_SHELL.map((path) => new Request(path, { cache: 'reload' })));
 
     // Parser libraries improve offline support, but a transient CDN outage must
     // not prevent a new service worker from installing.
@@ -128,6 +128,16 @@ self.addEventListener('fetch', (event) => {
 
   event.respondWith((async () => {
     const cache = await caches.open(CACHE_NAME);
+    if (isAppShell) {
+      // Network-first for same-origin shell files prevents mixed-version HTML/CSS/JS
+      // after deploys while keeping full offline fallback.
+      try {
+        return await fetchAndCache(cache, new Request(event.request, { cache: 'no-cache' }));
+      } catch (_error) {
+        return (await cache.match(event.request)) || Response.error();
+      }
+    }
+
     const cached = await cache.match(event.request);
     if (cached) {
       return cached;

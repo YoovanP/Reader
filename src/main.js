@@ -232,7 +232,7 @@ function wireControllers() {
   highlightsCtl = initHighlights($('reader-area'), { state: AppState, actions: { goToChapter, libraryDB: LibraryDB } });
 }
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-  window.addEventListener('load', () => { navigator.serviceWorker.register('./service-worker.js').catch(() => {}); });
+  window.addEventListener('load', () => { navigator.serviceWorker.register('./service-worker.js', { updateViaCache: 'none' }).then((r) => r.update?.()).catch(() => {}); });
 }
 window.addEventListener('pagehide', (event) => { tts.stop(); abortAI(); saveRsvpState(); saveReaderState(); if (!event.persisted) clearResources(); });
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { saveRsvpState(); saveReaderState(); } syncWakeLock(); });
