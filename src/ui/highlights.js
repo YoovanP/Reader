@@ -45,6 +45,8 @@ const FOCUS_CLASS = 'reader-highlight-focus';
 const MAX_TEXT_LENGTH = 2000;
 /** Selections longer than this cannot be anchored without storing a wrong quote. */
 const MAX_QUOTE_LENGTH = MAX_TEXT_LENGTH;
+/** Highlight colors the reader can paint; anything else falls back to yellow. */
+const HIGHLIGHT_COLORS = new Set(['yellow', 'green', 'blue', 'pink']);
 /**
  * Markdown/HTML metacharacters that render literally when backslash-escaped.
  * The backslash comes first so it is escaped before anything else. A run of
@@ -52,7 +54,7 @@ const MAX_QUOTE_LENGTH = MAX_TEXT_LENGTH;
  * instead of separately escaped ticks. Parentheses are left alone: they only
  * matter inside link destinations, which the export never produces.
  */
-const MARKDOWN_METACHARACTERS = /`+|[\\*_[\]<>|~&#-]/g;
+const MARKDOWN_METACHARACTERS = /`+|[\\*_[\]<>|~&#+-]/g;
 /** A quote line with no text of its own: only whitespace and block markers. */
 const QUOTE_MARKER_ONLY = /^[\s>#*+-]+$/;
 /** Horizontal white space only: line breaks are kept for the line splitters. */
@@ -64,6 +66,49 @@ const FOCUS_CLEAR_DELAY_MS = 2000;
 
 const STYLE_ID = 'readrot-highlights-styles';
 const STYLES = `
+.highlights-toggle-host { display: flex; justify-content: flex-end; }
+.highlight-popover {
+  position: fixed;
+  z-index: 70;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: min(320px, calc(100vw - 16px));
+  padding: 8px;
+  border: 1px solid var(--border-color, rgba(127, 127, 127, 0.4));
+  border-radius: 10px;
+  background: var(--surface-color, Canvas);
+  color: var(--text-color, CanvasText);
+  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.28);
+  font: inherit;
+  font-size: 0.85rem;
+}
+.highlight-popover[hidden] { display: none; }
+.highlight-popover .highlight-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.highlight-popover button,
+.highlights-sidebar button {
+  min-height: 32px;
+  padding: 4px 10px;
+  border: 1px solid var(--border-color, rgba(127, 127, 127, 0.4));
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.highlight-popover button:focus-visible,
+.highlights-sidebar button:focus-visible { outline: 2px solid var(--accent-base, currentColor); outline-offset: 1px; }
+.highlight-popover label { display: flex; flex-direction: column; gap: 4px; }
+.highlight-popover select,
+.highlight-popover textarea,
+.highlights-sidebar textarea {
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 1px solid var(--border-color, rgba(127, 127, 127, 0.4));
+  border-radius: 6px;
+  padding: 4px 6px;
+}
 mark.reader-highlight { background: var(--highlight-color, rgba(255, 214, 90, 0.45)); color: inherit; border-radius: 2px; }
 mark.reader-highlight[data-highlight-color="green"] { --highlight-color: rgba(120, 220, 150, 0.45); }
 mark.reader-highlight[data-highlight-color="blue"] { --highlight-color: rgba(120, 180, 255, 0.45); }
@@ -72,6 +117,20 @@ mark.reader-highlight[data-highlight-color="pink"] { --highlight-color: rgba(255
 mark.reader-highlight + mark.reader-highlight { margin-left: 0; }
 mark.reader-highlight-preview { background: rgba(120, 170, 255, 0.4); }
 mark.reader-highlight-focus { outline: 2px solid var(--accent-base, currentColor); outline-offset: 2px; }
+.highlights-status { margin: 0; font-size: 0.8rem; opacity: 0.85; }
+.highlights-status:empty { display: none; }
+.highlights-sidebar { display: flex; flex-direction: column; gap: 8px; }
+.highlights-sidebar.hidden { display: none; }
+.highlights-sidebar-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.highlights-sidebar-header h3 { margin: 0; }
+.highlights-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: 60vh; overflow-y: auto; }
+.highlight-entry { display: flex; flex-direction: column; gap: 2px; padding: 6px; border-radius: 8px; background: rgba(127, 127, 127, 0.08); }
+.highlight-entry-body.jump { display: flex; flex-direction: column; gap: 2px; padding: 0; border: 0; background: none; text-align: left; }
+.highlight-entry .highlight-quote { white-space: pre-wrap; overflow-wrap: anywhere; }
+.highlight-entry .highlight-meta { font-size: 0.75rem; opacity: 0.75; }
+.highlight-entry .highlight-note { font-size: 0.8rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.highlight-entry .highlight-entry-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.highlight-empty { margin: 0; font-size: 0.85rem; opacity: 0.8; }
 `;
 
 function hasDOM() {
@@ -190,6 +249,7 @@ function inlineMarkdown(value) {
 function quoteMarkdownLines(value) {
   const quoted = [];
   String(value ?? '')
+    .replace(/\r\n?/g, '\n')
     .split('\n')
     .forEach((line) => {
       const escaped = escapeInlineMarkdown(line);
@@ -283,7 +343,6 @@ function createController(rootEl, state, actions) {
   let statusElement = null;
   let styleElement = null;
   let preview = null;
-  let previewMarks = null;
   let focusTimer = null;
   const downloadUrls = new Set();
   const removals = [];
@@ -661,18 +720,13 @@ function createController(rootEl, state, actions) {
   }
 
   function clearPreview() {
-    if (preview?.isConnected) {
-      preview.replaceWith(...preview.childNodes);
-    }
-    if (previewMarks?.length) {
-      for (const mark of previewMarks) {
-        if (mark.isConnected) {
-          mark.replaceWith(...mark.childNodes);
-        }
+    // `preview` holds the array of <mark> elements returned by wrapPortions().
+    for (const mark of preview || []) {
+      if (mark.isConnected) {
+        mark.replaceWith(...mark.childNodes);
       }
     }
     preview = null;
-    previewMarks = null;
   }
 
   // --------------------------------------------------------- selection UX
@@ -1216,7 +1270,7 @@ function createController(rootEl, state, actions) {
       suffix: typeof record.suffix === 'string' ? record.suffix : '',
       chapterHref: typeof record.chapterHref === 'string' ? record.chapterHref : undefined,
       note: typeof record.note === 'string' ? record.note : '',
-      color: typeof record.color === 'string' ? record.color : 'yellow',
+      color: HIGHLIGHT_COLORS.has(record.color) ? record.color : 'yellow',
       createdAt: Number.isFinite(Number(record.createdAt)) ? Number(record.createdAt) : 0,
     };
   }
@@ -1286,7 +1340,7 @@ function createController(rootEl, state, actions) {
       quote,
       createdAt: Date.now(),
       note: String(anchor.note || '').slice(0, MAX_TEXT_LENGTH),
-      color: anchor.color || 'yellow',
+      color: HIGHLIGHT_COLORS.has(anchor.color) ? anchor.color : 'yellow',
     };
     if (isHref(chapter?.href) && chapter.href === anchor.chapterHref) {
       record.chapterHref = chapter.href;
@@ -1862,7 +1916,6 @@ function createController(rootEl, state, actions) {
       popover?.removeEventListener('click', onPopoverClick);
       popover?.removeEventListener('keydown', onPopoverKeyDown);
       popover?.remove();
-      sidebar?.aside.removeEventListener('click', onSidebarClick);
       sidebar?.aside.remove();
       sidebar?.host.remove();
       statusElement?.remove();

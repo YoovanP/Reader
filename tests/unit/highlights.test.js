@@ -735,6 +735,82 @@ describe('highlights controller', () => {
     expect(markdown).not.toMatch(/(?<!\\)<[a-z]/i);
   });
 
+  test('injects the full UI stylesheet including popover and sidebar rules', async () => {
+    const { window } = boot();
+    await flush();
+    const style = window.document.getElementById('readrot-highlights-styles');
+    expect(style).toBeTruthy();
+    const css = style.textContent;
+    // The popover must be fixed-positioned so it floats above the reader.
+    expect(css).toMatch(/\.highlight-popover\s*\{[^}]*position:\s*fixed/s);
+    expect(css).toMatch(/\.highlight-popover\s*\{[^}]*z-index:\s*70/s);
+    // Sidebar, list, status, and entry styles must all be present.
+    expect(css).toContain('.highlights-sidebar');
+    expect(css).toContain('.highlights-list');
+    expect(css).toContain('.highlights-status');
+    expect(css).toContain('.highlight-entry');
+    expect(css).toContain('.highlight-empty');
+    expect(css).toContain('.highlights-toggle-host');
+  });
+
+  test('a new selection clears stale preview marks from the previous one', async () => {
+    const library = makeLibrary();
+    const { root, window } = boot({ library });
+    await flush();
+
+    // First selection: show the popover, which paints preview marks.
+    const paragraph = root.querySelector('#chapter-panel-0 p');
+    const first = paragraph.firstChild;
+    selectText(window, first, 0, first, 3);
+    dispatch(root, 'mouseup');
+    await flush();
+    const previewMarks = [...root.querySelectorAll('mark.reader-highlight-preview')];
+    expect(previewMarks.length).toBeGreaterThan(0);
+
+    // Second selection elsewhere: the old preview marks must be unwrapped.
+    const second = root.querySelector('#chapter-panel-1 p').firstChild;
+    selectText(window, second, 0, second, 3);
+    dispatch(root, 'mouseup');
+    await flush();
+
+    const remaining = [...root.querySelectorAll('mark.reader-highlight-preview')];
+    // Only the new selection's preview marks remain, none from the first.
+    expect(remaining.length).toBeGreaterThan(0);
+    for (const mark of previewMarks) {
+      expect(mark.isConnected).toBe(false);
+    }
+    // The chapter text is intact: no leftover wrappers, no lost text.
+    expect(root.querySelector('#chapter-panel-0').textContent).toContain(
+      'The lamp burned low, and the room grew quiet.',
+    );
+  });
+
+  test('falls back to yellow when saving with an unrecognized color', async () => {
+    const library = makeLibrary();
+    const { root, window } = boot({ library });
+    await flush();
+
+    const paragraph = root.querySelector('#chapter-panel-0 p');
+    selectText(window, paragraph.firstChild, 0, paragraph.firstChild, 3);
+    dispatch(root, 'mouseup');
+    await flush();
+
+    const popover = window.document.getElementById('highlight-popover');
+    // Force an invalid color value onto the select element.
+    const colorSelect = popover.querySelector('[data-field="color"]');
+    const rogue = window.document.createElement('option');
+    rogue.value = 'chartreuse';
+    rogue.textContent = 'Chartreuse';
+    colorSelect.append(rogue);
+    colorSelect.value = 'chartreuse';
+
+    click(findByAction(popover, 'save'));
+    await flush();
+
+    expect(library.calls.save).toHaveLength(1);
+    expect(library.calls.save[0].color).toBe('yellow');
+  });
+
   test('destroy removes chrome, listeners, and highlight wrappers, and handles rerenders', async () => {
     const library = makeLibrary();
     const { root, window, controller } = boot({ library });
