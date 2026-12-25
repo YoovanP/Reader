@@ -1,4 +1,5 @@
 import { escapeHTML } from '../utils/html.js';
+import { PARSER_ERRORS, parserError } from './errors.js';
 
 const PDF_WORKER_URL = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
 const IMAGE_FALLBACK_SCALE = 1.25;
@@ -7,7 +8,10 @@ const IMAGE_FALLBACK_QUALITY = 0.78;
 function getPdfLibrary() {
   const library = globalThis.pdfjsLib;
   if (!library?.getDocument) {
-    throw new Error('PDF support is unavailable because PDF.js did not load.');
+    throw parserError(
+      PARSER_ERRORS.LIBRARY_UNAVAILABLE,
+      'PDF support is unavailable because PDF.js did not load.',
+    );
   }
   library.GlobalWorkerOptions.workerSrc = PDF_WORKER_URL;
   return library;
@@ -22,7 +26,9 @@ function getItemPosition(item) {
   const height = Number(item.height) || Math.hypot(scaleX, scaleY) || 10;
 
   return {
-    text: String(item.str || '').replace(/\s+/g, ' ').trim(),
+    text: String(item.str || '')
+      .replace(/\s+/g, ' ')
+      .trim(),
     x,
     y,
     width: Math.max(0, Number(item.width) || 0),
@@ -44,11 +50,12 @@ function joinLineItems(items) {
       const gap = item.x - (previous.x + previous.width);
       const startsWithPunctuation = /^[,.;:!?%)\]}]/.test(item.text);
       const endsWithOpeningPunctuation = /[(\[{\/$\u2018\u201c-]$/.test(previous.text);
-      const separator = gap > Math.max(1, previous.height * 0.08)
-        && !startsWithPunctuation
-        && !endsWithOpeningPunctuation
-        ? ' '
-        : '';
+      const separator =
+        gap > Math.max(1, previous.height * 0.08) &&
+        !startsWithPunctuation &&
+        !endsWithOpeningPunctuation
+          ? ' '
+          : '';
       result += separator;
     }
 
@@ -65,9 +72,7 @@ function joinLineItems(items) {
  * is not reliable for multi-column or positioned documents.
  */
 export function reconstructPageText(items = []) {
-  const positioned = items
-    .map(getItemPosition)
-    .filter((item) => item.text);
+  const positioned = items.map(getItemPosition).filter((item) => item.text);
 
   if (!positioned.length) {
     return '';
@@ -122,13 +127,19 @@ export function reconstructPageText(items = []) {
 }
 
 function cleanOutlineTitle(value) {
-  return String(value || '').replace(/\s+/g, ' ').trim();
+  return String(value || '')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 async function resolveOutlinePageIndex(pdf, item) {
   let destination = item?.dest;
   if (typeof destination === 'string' && typeof pdf.getDestination === 'function') {
-    destination = await pdf.getDestination(destination);
+    try {
+      destination = await pdf.getDestination(destination);
+    } catch (_error) {
+      return null;
+    }
   }
   if (!Array.isArray(destination)) {
     return null;
@@ -161,14 +172,23 @@ async function buildOutlineTitles(pdf) {
   }
 
   const titles = new Map();
+  const seen = new Set();
   const visit = async (entries) => {
-    for (const entry of entries || []) {
+    if (!Array.isArray(entries)) {
+      return;
+    }
+    for (const entry of entries) {
+      // Malformed outlines can reference themselves; stop at repeats.
+      if (!entry || typeof entry !== 'object' || seen.has(entry)) {
+        continue;
+      }
+      seen.add(entry);
       const pageIndex = await resolveOutlinePageIndex(pdf, entry);
-      const title = cleanOutlineTitle(entry?.title);
+      const title = cleanOutlineTitle(entry.title);
       if (Number.isInteger(pageIndex) && title && !titles.has(pageIndex)) {
         titles.set(pageIndex, title);
       }
-      await visit(entry?.items);
+      await visit(entry.items);
     }
   };
 
@@ -203,12 +223,73 @@ async function renderImageFallback(page, pageNumber) {
 }
 
 export async function parsePDF(arrayBuffer, onProgress) {
-  const pdf = await getPdfLibrary().getDocument({ data: arrayBuffer }).promise;
+  if (!(arrayBuffer instanceof ArrayBuffer) && !ArrayBuffer.isView(arrayBuffer)) {
+    throw parserError(PARSER_ERRORS.INVALID_FILE, 'This file could not be read as a PDF.');
+  }
+
+  const library = getPdfLibrary();
+  let pdf;
+  const loadingTask = library.getDocument({ data: arrayBuffer, isEvalSupported: false });
+  try {
+    pdf = await loadingTask.promise;
+  } catch (error) {
+    // A rejected document leaves its worker running; tear the loading task
+    // down before reporting so a retry does not stack up PDF.js workers.
+    await destroyPdfLoadingTask(loadingTask);
+    throw parserError(
+      PARSER_ERRORS.INVALID_FILE,
+      'This PDF could not be opened. Check that the file is a valid, unencrypted PDF.',
+      error,
+    );
+  }
+
+  const numPages = Math.max(0, Number(pdf?.numPages) || 0);
+  if (!numPages) {
+    await destroyPdfDocument(pdf);
+    throw parserError(PARSER_ERRORS.EMPTY_CONTENT, 'This PDF has no readable pages to display.');
+  }
+
+  try {
+    return await readPdfPages(pdf, numPages, onProgress);
+  } finally {
+    await destroyPdfDocument(pdf);
+  }
+}
+
+async function destroyPdfDocument(pdf) {
+  if (typeof pdf?.destroy !== 'function') {
+    return;
+  }
+  try {
+    await pdf.destroy();
+  } catch (error) {
+    // Releasing the worker is best-effort; the parsed pages are already read.
+    console.warn('Could not release the PDF document.', error);
+  }
+}
+
+/**
+ * Releases a loading task that never produced a document (for example a
+ * corrupt or password-protected file). PDF.js keeps a worker alive behind a
+ * failed `promise`, so every rejected load is destroyed here.
+ */
+async function destroyPdfLoadingTask(loadingTask) {
+  if (typeof loadingTask?.destroy !== 'function') {
+    return;
+  }
+  try {
+    await loadingTask.destroy();
+  } catch (error) {
+    // The load already failed; a failed cleanup must not mask that error.
+    console.warn('Could not release the failed PDF loading task.', error);
+  }
+}
+async function readPdfPages(pdf, numPages, onProgress) {
   const outlineTitles = await buildOutlineTitles(pdf);
   const chapters = [];
   const warnings = [];
 
-  for (let i = 1; i <= pdf.numPages; i++) {
+  for (let i = 1; i <= numPages; i++) {
     const pageTitle = outlineTitles.get(i - 1) || `Page ${i}`;
     let content = '';
 
@@ -240,7 +321,7 @@ export async function parsePDF(arrayBuffer, onProgress) {
     });
 
     if (typeof onProgress === 'function') {
-      onProgress(i, pdf.numPages);
+      onProgress(i, numPages);
     }
   }
 

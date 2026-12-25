@@ -1,11 +1,88 @@
 import { sanitizeHTML } from '../utils/html.js';
+import { PARSER_ERRORS, parserError } from './errors.js';
 
 /**
- * Resolves relative paths in HTML to Blob URLs from the EPUB archive.
+ * Supported EPUB image types. Any other archive resource referenced by an
+ * `<img>` (SVG, PDF, HTML, or a mis-declared media type) is removed instead of
+ * being turned into a Blob URL.
  */
-async function resolveEpubResources(html, bookOrZip, baseDir, resources) {
+const IMAGE_MEDIA_TYPES = Object.freeze({
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  avif: 'image/avif',
+});
+
+function supportedImageType(path, declaredType = '') {
+  const declared = String(declaredType).split(';')[0].trim().toLowerCase();
+  if (Object.values(IMAGE_MEDIA_TYPES).includes(declared)) {
+    return declared;
+  }
+  const extension = String(path).split('.').pop()?.toLowerCase() || '';
+  return IMAGE_MEDIA_TYPES[extension] || null;
+}
+
+function typedBlob(blob, mediaType) {
+  if (!blob || typeof blob !== 'object') {
+    return null;
+  }
+  if (blob.type === mediaType || typeof Blob === 'undefined' || !(blob instanceof Blob)) {
+    return blob;
+  }
+  return new Blob([blob], { type: mediaType });
+}
+
+/**
+ * Blob URL ownership for one parse attempt.
+ *
+ * `urls` records every URL the attempt created, `claimed` the ones a kept
+ * chapter references, and `revoked` the ones already released. A chapter
+ * claims its images when it is accepted, so ownership never depends on when
+ * the attempt ends.
+ */
+function createResourceOwnership() {
+  return { urls: new Set(), claimed: new Set(), revoked: new Set() };
+}
+
+/**
+ * The images a kept chapter carries, recorded when the chapter is accepted.
+ * Markup is the only source of truth: a URL the chapter no longer references
+ * can never be shown, so it stays with the attempt.
+ */
+function claimChapterResources(owner, content, created) {
+  const text = String(content);
+  for (const url of created) {
+    if (text.includes(url)) {
+      owner.claimed.add(url);
+    }
+  }
+}
+
+/**
+ * True when chapter markup carries text the text-driven reader modes can show.
+ * An image-only or whitespace-only chapter is not readable content: `/` mode
+ * could still paint it, but RSVP and ROT have nothing to display, so such a
+ * chapter is dropped and none of its URLs are kept.
+ */
+function hasReadableText(content) {
+  const text = String(content ?? '')
+    .replace(/<[^>]*>/g, '')
+    .replace(/&nbsp;|&#160;/gi, ' ')
+    .replace(/\s/g, '');
+  return text.length > 0;
+}
+
+/**
+ * Resolves relative image paths in sanitized HTML to Blob URLs from the EPUB
+ * archive. Only supported image types are resolved; every created URL belongs
+ * to the attempt's owner, which releases whatever no kept chapter claims.
+ */
+async function resolveEpubResources(html, bookOrZip, baseDir, owner) {
   const container = document.createElement('div');
   container.innerHTML = html;
+  const created = [];
 
   const images = container.querySelectorAll('img');
   for (const img of images) {
@@ -16,31 +93,42 @@ async function resolveEpubResources(html, bookOrZip, baseDir, resources) {
 
     const resourcePath = src.split(/[?#]/, 1)[0];
     const fullPath = joinPath(baseDir, resourcePath);
+    let found = false;
     try {
       let blob;
       // Handle epub.js Archive
       if (bookOrZip.archive && typeof bookOrZip.archive.getBlob === 'function') {
-        blob = await bookOrZip.archive.getBlob(fullPath);
-      } 
-      // Handle JSZip
-      else if (typeof bookOrZip.file === 'function') {
+        blob = await bookOrZip.archive.getBlob(fullPath, supportedImageType(fullPath) || undefined);
+      } else if (typeof bookOrZip.file === 'function') {
+        // Handle JSZip
         const file = bookOrZip.file(fullPath) || bookOrZip.file(safeDecodeURIComponent(fullPath));
         if (file) {
           blob = await file.async('blob');
         }
       }
 
-      if (blob) {
-        const url = URL.createObjectURL(blob);
+      const mediaType = supportedImageType(fullPath, blob?.type || '');
+      const imageBlob = mediaType ? typedBlob(blob, mediaType) : null;
+      if (imageBlob && typeof URL.createObjectURL === 'function') {
+        const url = URL.createObjectURL(imageBlob);
+        // Register the URL at once and before anything else can throw: from
+        // here the attempt owns it, so a later failure revokes it.
+        owner.urls.add(url);
+        created.push(url);
         img.src = url;
-        resources.push(url);
+        found = true;
       }
     } catch (e) {
       console.warn('Failed to resolve image', fullPath, e);
     }
+
+    if (!found) {
+      // Leave no unresolvable or unsupported source for the reader to request.
+      img.remove();
+    }
   }
 
-  return container.innerHTML;
+  return { html: container.innerHTML, created };
 }
 
 function normalizeToHtmlFragment(loaded) {
@@ -93,7 +181,11 @@ function cleanTitle(value) {
 }
 
 function titleFromPath(path, fallback) {
-  const leaf = safeDecodeURIComponent(String(path || '').split('/').pop() || '')
+  const leaf = safeDecodeURIComponent(
+    String(path || '')
+      .split('/')
+      .pop() || '',
+  )
     .replace(/\.(xhtml|html|htm|xml)$/i, '')
     .replace(/[_-]+/g, ' ')
     .trim();
@@ -111,15 +203,16 @@ function safeDecodeURIComponent(value) {
 function getEpubJsBookTitle(book) {
   return cleanTitle(
     book?.packaging?.metadata?.title ||
-    book?.package?.metadata?.title ||
-    book?.metadata?.title ||
-    '',
+      book?.package?.metadata?.title ||
+      book?.metadata?.title ||
+      '',
   );
 }
 
 function getPackageTitle(opfDoc) {
-  const titleNode = [...opfDoc.getElementsByTagName('*')]
-    .find((node) => (node.localName || '').toLowerCase() === 'title');
+  const titleNode = [...opfDoc.getElementsByTagName('*')].find(
+    (node) => (node.localName || '').toLowerCase() === 'title',
+  );
   return cleanTitle(titleNode?.textContent || '');
 }
 
@@ -141,8 +234,9 @@ function getSpineItems(book) {
 }
 
 async function loadSpineItem(book, item) {
+  const load = typeof book?.load === 'function' ? book.load.bind(book) : undefined;
   if (item && typeof item.load === 'function') {
-    const loaded = await item.load(book.load.bind(book));
+    const loaded = await item.load(load);
     return {
       html: normalizeToHtmlFragment(loaded),
       unload: () => {
@@ -164,7 +258,7 @@ async function loadSpineItem(book, item) {
   }
 
   if (section && typeof section.load === 'function') {
-    const loaded = await section.load(book.load.bind(book));
+    const loaded = await section.load(load);
     return {
       html: normalizeToHtmlFragment(loaded),
       unload: () => {
@@ -195,7 +289,14 @@ async function loadSpineItem(book, item) {
   };
 }
 
-async function parseWithEpubJs(arrayBuffer, onProgress, resources = []) {
+async function parseWithEpubJs(arrayBuffer, onProgress, owner) {
+  if (typeof ePub !== 'function') {
+    throw parserError(
+      PARSER_ERRORS.LIBRARY_UNAVAILABLE,
+      'EPUB.js is not available to open this book.',
+    );
+  }
+
   const book = ePub(arrayBuffer);
   try {
     await book.ready;
@@ -207,8 +308,9 @@ async function parseWithEpubJs(arrayBuffer, onProgress, resources = []) {
 
     for (let i = 0; i < spineItems.length; i++) {
       const item = spineItems[i];
-      const loaded = await loadSpineItem(book, item);
+      let loaded;
       try {
+        loaded = await loadSpineItem(book, item);
         const html = loaded.html;
         if (html) {
           const bodyContent = extractBodyHtml(html);
@@ -216,34 +318,48 @@ async function parseWithEpubJs(arrayBuffer, onProgress, resources = []) {
             allowRelativeImages: true,
             allowBlobImages: false,
           });
-          const baseDir = loaded.href.includes('/') ? loaded.href.slice(0, loaded.href.lastIndexOf('/')) : '';
-          const resolved = await resolveEpubResources(inertSource, book, baseDir, resources);
-          const safe = sanitizeHTML(resolved);
+          const baseDir = loaded.href.includes('/')
+            ? loaded.href.slice(0, loaded.href.lastIndexOf('/'))
+            : '';
+          const resolved = await resolveEpubResources(inertSource, book, baseDir, owner);
+          const safe = sanitizeHTML(resolved.html);
+          const readable = hasReadableText(safe);
 
-          if (safe.trim()) {
+          if (readable) {
             const tocTitle = cleanTitle(findTocTitle(loaded.href, toc));
             const headingTitle = chapterTitleFromHtml(html, '', bookTitle);
-            const fallbackTitle = titleFromPath(loaded.href || loaded.idref, `Chapter ${chapters.length + 1}`);
+            const fallbackTitle = titleFromPath(
+              loaded.href || loaded.idref,
+              `Chapter ${chapters.length + 1}`,
+            );
             chapters.push({
               title: isBookTitleRepeat(tocTitle, bookTitle)
-                ? (headingTitle || fallbackTitle)
-                : (tocTitle || headingTitle || fallbackTitle),
+                ? headingTitle || fallbackTitle
+                : tocTitle || headingTitle || fallbackTitle,
               content: safe,
               originalContent: safe,
               href: loaded.href,
             });
           }
+          // A kept chapter claims its images. A dropped (image-only or blank)
+          // chapter claims nothing, so its URLs are released with the attempt.
+          claimChapterResources(owner, readable ? safe : '', resolved.created);
         }
-
-        if (typeof onProgress === 'function') {
-          onProgress(i + 1, Math.max(1, spineItems.length));
-        }
+      } catch (error) {
+        // One unreadable spine item must not discard the rest of the book.
+        console.warn(`Could not read EPUB spine item ${i + 1}.`, error);
       } finally {
-        try {
-          loaded.unload();
-        } catch (error) {
-          console.warn('Failed to unload EPUB spine item.', error);
+        if (loaded) {
+          try {
+            loaded.unload();
+          } catch (error) {
+            console.warn('Failed to unload EPUB spine item.', error);
+          }
         }
+      }
+
+      if (typeof onProgress === 'function') {
+        onProgress(i + 1, Math.max(1, spineItems.length));
       }
     }
 
@@ -306,11 +422,25 @@ function joinPath(baseDir, relative) {
   return normalizePath(`${baseDir}/${relative}`);
 }
 
+/**
+ * Removes document-level `<title>` and `<body>` tags before parsing: titles
+ * become chapter labels rather than content, and the literal <body> wrapper
+ * is stripped here because parsers handle it inconsistently.
+ */
+function chapterBodySource(html) {
+  return String(html ?? '')
+    .replace(/<title\b[^>]*>[^<]*<\/title\s*>/gi, '')
+    .replace(/<body\b[^>]*>/gi, '');
+}
+
 function extractBodyHtml(html) {
-  const parser = new DOMParser();
-  const doc = parser.parseFromString(html, 'text/html');
-  const body = doc.querySelector('body');
-  return body ? body.innerHTML : html;
+  // Parse with an inert <template> so text outside a <body> wrapper is never
+  // discarded. Some parsers ignore the literal <body> even inside <template>,
+  // so a documentElement result means the body content was already unwrapped.
+  const template = document.createElement('template');
+  template.innerHTML = chapterBodySource(html);
+  const body = template.content.querySelector('body');
+  return body ? body.innerHTML : template.innerHTML;
 }
 
 function chapterTitleFromHtml(html, fallback, bookTitle = '') {
@@ -332,12 +462,15 @@ function chapterTitleFromHtml(html, fallback, bookTitle = '') {
   return fallback;
 }
 
-async function parseWithJsZip(arrayBuffer, onProgress, resources = []) {
-  if (typeof JSZip === 'undefined') {
-    throw new Error('JSZip is not available for EPUB zip fallback parsing.');
+async function parseWithJsZip(arrayBuffer, onProgress, owner) {
+  if (typeof globalThis.JSZip?.loadAsync !== 'function') {
+    throw parserError(
+      PARSER_ERRORS.LIBRARY_UNAVAILABLE,
+      'JSZip is not available to open this EPUB.',
+    );
   }
 
-  const zip = await JSZip.loadAsync(arrayBuffer);
+  const zip = await globalThis.JSZip.loadAsync(arrayBuffer);
   const containerFile = zip.file('META-INF/container.xml');
   if (!containerFile) {
     throw new Error('Invalid EPUB: META-INF/container.xml not found.');
@@ -361,7 +494,9 @@ async function parseWithJsZip(arrayBuffer, onProgress, resources = []) {
   const bookTitle = getPackageTitle(opfDoc);
 
   const manifest = {};
-  const manifestNodes = [...opfDoc.getElementsByTagName('*')].filter((node) => (node.localName || '').toLowerCase() === 'item');
+  const manifestNodes = [...opfDoc.getElementsByTagName('*')].filter(
+    (node) => (node.localName || '').toLowerCase() === 'item',
+  );
   for (const node of manifestNodes) {
     const id = node.getAttribute('id');
     if (!id) {
@@ -375,7 +510,9 @@ async function parseWithJsZip(arrayBuffer, onProgress, resources = []) {
   }
 
   const opfDir = opfPath.includes('/') ? opfPath.slice(0, opfPath.lastIndexOf('/')) : '';
-  const spineNodes = [...opfDoc.getElementsByTagName('*')].filter((node) => (node.localName || '').toLowerCase() === 'itemref');
+  const spineNodes = [...opfDoc.getElementsByTagName('*')].filter(
+    (node) => (node.localName || '').toLowerCase() === 'itemref',
+  );
 
   const chapters = [];
   for (let i = 0; i < spineNodes.length; i++) {
@@ -389,7 +526,11 @@ async function parseWithJsZip(arrayBuffer, onProgress, resources = []) {
     }
 
     const mediaType = (item.mediaType || '').toLowerCase();
-    const likelyDocument = mediaType.includes('xhtml') || mediaType.includes('html') || mediaType.includes('xml') || mediaType === '';
+    const likelyDocument =
+      mediaType.includes('xhtml') ||
+      mediaType.includes('html') ||
+      mediaType.includes('xml') ||
+      mediaType === '';
     if (!likelyDocument) {
       if (typeof onProgress === 'function') {
         onProgress(i + 1, Math.max(1, spineNodes.length));
@@ -420,10 +561,11 @@ async function parseWithJsZip(arrayBuffer, onProgress, resources = []) {
       allowBlobImages: false,
     });
     const chapterDir = fullPath.includes('/') ? fullPath.slice(0, fullPath.lastIndexOf('/')) : '';
-    const resolved = await resolveEpubResources(inertSource, zip, chapterDir, resources);
-    const safe = sanitizeHTML(resolved);
+    const resolved = await resolveEpubResources(inertSource, zip, chapterDir, owner);
+    const safe = sanitizeHTML(resolved.html);
+    const readable = hasReadableText(safe);
 
-    if (safe.trim()) {
+    if (readable) {
       const fallbackTitle = titleFromPath(item.href, `Chapter ${chapters.length + 1}`);
       chapters.push({
         title: chapterTitleFromHtml(html, fallbackTitle, bookTitle),
@@ -432,6 +574,7 @@ async function parseWithJsZip(arrayBuffer, onProgress, resources = []) {
         href: item.href,
       });
     }
+    claimChapterResources(owner, readable ? safe : '', resolved.created);
 
     if (typeof onProgress === 'function') {
       onProgress(i + 1, Math.max(1, spineNodes.length));
@@ -450,7 +593,7 @@ async function parseWithJsZip(arrayBuffer, onProgress, resources = []) {
 function revokeResourceURLs(resources) {
   for (const resource of resources) {
     try {
-      URL.revokeObjectURL(resource);
+      globalThis.URL?.revokeObjectURL?.(resource);
     } catch (_) {
       // Ignore cleanup failures for an already-revoked or invalid URL.
     }
@@ -458,33 +601,109 @@ function revokeResourceURLs(resources) {
   resources.length = 0;
 }
 
-export async function parseEPUB(arrayBuffer, onProgress, resources = []) {
-  let epubJsError = null;
-  const epubJsResources = [];
-
-  try {
-    const parsed = await parseWithEpubJs(arrayBuffer, onProgress, epubJsResources);
-    if ((parsed.chapters || []).length > 0) {
-      resources.push(...epubJsResources);
-      return parsed;
+/**
+ * Ends an attempt. When the attempt's chapters are kept (`revokeClaimed` is
+ * false), only the URLs no kept chapter references are revoked; the claimed
+ * ones are published to the caller afterwards. When the attempt is discarded
+ * (it failed or produced no readable chapter), every URL it created is revoked,
+ * claimed or not: none of its chapters survive, so none of its images may
+ * stay alive.
+ */
+function releaseAttempt(owner, revokeClaimed) {
+  for (const url of owner.urls) {
+    if (owner.revoked.has(url)) {
+      continue;
     }
+    if (!revokeClaimed && owner.claimed.has(url)) {
+      continue;
+    }
+    revokeResourceURLs([url]);
+    owner.revoked.add(url);
+  }
+}
+
+/**
+ * Copies the claimed, still-live URLs of a successful attempt to the caller's
+ * list, which owns their cleanup from then on.
+ */
+function publishResources(target, owner) {
+  for (const url of owner.claimed) {
+    if (!owner.revoked.has(url)) {
+      target.push(url);
+    }
+  }
+}
+
+/**
+ * Opens an EPUB with epub.js and falls back to JSZip.
+ *
+ * Each attempt owns the Blob URLs it creates. A failed or empty attempt revokes
+ * every URL it made, so an abandoned attempt never leaks an image. A successful
+ * attempt revokes only what its kept chapters do not reference and hands the
+ * rest to `resources`, which the caller owns and revokes when the book closes.
+ */
+export async function parseEPUB(arrayBuffer, onProgress, resources = []) {
+  const target = Array.isArray(resources) ? resources : [];
+  let epubJsError;
+  let epubJsParsed = null;
+
+  const epubJsOwner = createResourceOwnership();
+  try {
+    epubJsParsed = await parseWithEpubJs(arrayBuffer, onProgress, epubJsOwner);
   } catch (error) {
     epubJsError = error;
   }
-  revokeResourceURLs(epubJsResources);
 
-  const zipResources = [];
-  try {
-    const zipParsed = await parseWithJsZip(arrayBuffer, onProgress, zipResources);
-    if ((zipParsed.chapters || []).length > 0) {
-      resources.push(...zipResources);
-      return zipParsed;
-    }
-  } catch (error) {
-    revokeResourceURLs(zipResources);
-    throw error;
+  if (epubJsParsed && (epubJsParsed.chapters || []).length > 0) {
+    releaseAttempt(epubJsOwner, false);
+    publishResources(target, epubJsOwner);
+    return epubJsParsed;
   }
-  revokeResourceURLs(zipResources);
+  // A failed or empty attempt keeps nothing: revoke every URL it created.
+  releaseAttempt(epubJsOwner, true);
+  if (!epubJsError) {
+    epubJsError = parserError(
+      PARSER_ERRORS.EMPTY_CONTENT,
+      'This EPUB has no readable text to display.',
+    );
+  }
 
-  throw epubJsError || new Error('Unable to extract readable EPUB chapters.');
+  if (typeof globalThis.JSZip?.loadAsync !== 'function') {
+    // No fallback is possible. Report the most specific reason: EPUB.js read
+    // the book but found nothing displayable, or EPUB.js itself is missing or
+    // failed. A missing EPUB.js is already that specific.
+    if (epubJsError?.code === PARSER_ERRORS.EMPTY_CONTENT) {
+      throw epubJsError;
+    }
+    if (epubJsError?.code === PARSER_ERRORS.LIBRARY_UNAVAILABLE) {
+      throw epubJsError;
+    }
+    throw parserError(
+      PARSER_ERRORS.LIBRARY_UNAVAILABLE,
+      `EPUB support is unavailable (EPUB.js failed: ${epubJsError?.message || 'unknown error'}; JSZip did not load)`,
+    );
+  }
+
+  const zipOwner = createResourceOwnership();
+  let zipParsed;
+  try {
+    zipParsed = await parseWithJsZip(arrayBuffer, onProgress, zipOwner);
+  } catch (error) {
+    // The fallback failed: nothing it created may survive, claimed or not.
+    releaseAttempt(zipOwner, true);
+    throw parserError(
+      PARSER_ERRORS.INVALID_FILE,
+      'This EPUB could not be opened. Check that it is a valid EPUB file and try again.',
+      error,
+    );
+  }
+
+  if ((zipParsed.chapters || []).length > 0) {
+    releaseAttempt(zipOwner, false);
+    publishResources(target, zipOwner);
+    return zipParsed;
+  }
+
+  releaseAttempt(zipOwner, true);
+  throw parserError(PARSER_ERRORS.EMPTY_CONTENT, 'This EPUB has no readable text to display.');
 }

@@ -83,6 +83,10 @@ export function hideOverlay(target, options = {}) {
     }
     returnFocusTo = null;
   }
+
+  // Controllers listen for this to cancel transient state (e.g. an inline
+  // confirmation) when their overlay closes.
+  overlay.dispatchEvent?.(new CustomEvent('readrot:overlay-hidden', { detail: { overlay } }));
 }
 
 export function hideAllOverlays() {

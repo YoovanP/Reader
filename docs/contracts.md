@@ -61,10 +61,10 @@ Library methods return promises. `listBooks()` returns lightweight summaries sor
 
 ```js
 // HighlightRecord
-{ id, bookId, chapterIndex, chapterHref?, startOffset, endOffset, quote, prefix?, suffix?, createdAt }
+{ id, bookId, chapterIndex, chapterHref?, startOffset, endOffset, quote, prefix?, suffix?, createdAt, note?, color? }
 ```
 
-Anchor offsets use UTF-16 indices into the sanitized chapter's text in document order. Store the quote and optional surrounding text as plain text to confirm a match when navigating. Sidebar entries can still show their quote if the chapter content changed. Markdown export includes existing notes in reader order and uses a local Blob download.
+Anchor offsets use UTF-16 indices into the sanitized chapter's DOM text in document order, skipping line breaks and control whitespace. Store the quote and optional surrounding text as plain text to confirm a match when navigating. Sidebar entries can still show their quote if the chapter content changed. A highlight can carry a plain-text note of up to 2,000 UTF-16 code units and a color of yellow, green, blue, or pink. Markdown export includes existing notes in reader order and uses a local Blob download.
 
 Keep `AppState` and the existing setting/progress keys and normalization, including per-book and per-chapter progress. Preserve the v2 reader-state shape and present-day CSS variables such as `--accent-base`.
 
@@ -105,11 +105,11 @@ The integration baseline removed the legacy AI UI and stubs. The requested Wave 
 ```js
 export const KeyManager = { get, save, clear };
 // get(provider) -> string | null
-// save(provider, value, persist = true)
-// clear(provider)
+// save(provider, value, persist = true) -> boolean
+// clear(provider) -> boolean
 ```
 
-Preserve the `readrot-key-` storage prefix and load existing session keys before local keys. Saving a key clears the other storage slot. A blank value or `clear` clears both. Provider keys stay in browser storage and are excluded from backup, logs, and `AppState`.
+Preserve the `readrot-key-` storage prefix and load existing session keys before local keys. Saving a key clears the other storage slot. A blank value or `clear` clears both. `save` and `clear` return `true` when the operation completes. If either returns `false`, reread the stored key before updating the UI. Provider keys stay in browser storage and are excluded from backup, logs, and `AppState`.
 
 Implement the provider-specific streaming request in `src/ai/slopify.js`. Accept an abort signal, process bounded chapter chunks, and prevent stale streams from updating a newly selected chapter or mode. Prompt the user explicitly to start a request and present provider errors in the reader UI. The selected provider receives the selected chapter text and its own key. Document that behavior in the README.
 
