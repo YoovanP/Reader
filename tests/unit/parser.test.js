@@ -192,6 +192,31 @@ describe('text parser', () => {
       dom.restore();
     }
   });
+
+  test('rejects Markdown that renders no readable text instead of a blank chapter', async () => {
+    const dom = installDOM();
+    try {
+      // Empty, whitespace-only, blank lines, and a non-breaking space all render
+      // markup with no visible characters.
+      for (const source of ['', '   \n\n\t\n  ', '\n\n\n', '\u00a0', ' \n\n \n']) {
+        await expect(parseTextFormats(bytes(source), 'empty.md')).rejects.toMatchObject({
+          code: PARSER_ERRORS.EMPTY_CONTENT,
+          message: expect.stringMatching(/empty\.md has no readable text/),
+        });
+      }
+    } finally {
+      dom.restore();
+    }
+  });
+
+  test('drops blank Markdown chunks but keeps the readable ones', async () => {
+    // The first chunk is a blank line before the first heading.
+    const result = await parseTextFormats(bytes('\n\n# Real\n\nWords.'), 'mixed.markdown');
+    expect(result.chapters).toHaveLength(1);
+    expect(result.chapters[0].content).toContain('<h1>Real</h1>');
+    expect(result.chapters[0].content).toContain('Words.');
+    expect(result.chapters.every((chapter) => chapter.content !== '<p></p>')).toBe(true);
+  });
 });
 
 describe('PDF parser', () => {
@@ -335,6 +360,61 @@ describe('PDF parser', () => {
     }
   });
 });
+
+  test('destroys the loading task of a rejected PDF so no worker is left running', async () => {
+    const destroyed = [];
+    const restore = setLibrary('pdfjsLib', {
+      GlobalWorkerOptions: {},
+      getDocument({ data }) {
+        const task = {
+          promise: data?.broken
+            ? Promise.reject(new Error('corrupt xref'))
+            : Promise.resolve({ numPages: 0 }),
+          async destroy() {
+            destroyed.push(data);
+          },
+        };
+        return task;
+      },
+    });
+    try {
+      const broken = new Uint8Array([1]);
+      broken.broken = true;
+      await expect(parsePDF(broken)).rejects.toMatchObject({
+        code: PARSER_ERRORS.INVALID_FILE,
+        message: expect.stringMatching(/corrupt xref/),
+      });
+      // A load that succeeded is released through the document, not the task.
+      await expect(parsePDF(bytes('%PDF'))).rejects.toMatchObject({
+        code: PARSER_ERRORS.EMPTY_CONTENT,
+      });
+      expect(destroyed).toEqual([broken]);
+    } finally {
+      restore();
+    }
+  });
+
+  test('still reports the load error when the loading task cannot be destroyed', async () => {
+    const restore = setLibrary('pdfjsLib', {
+      GlobalWorkerOptions: {},
+      getDocument() {
+        return {
+          promise: Promise.reject(new Error('encrypted')),
+          async destroy() {
+            throw new Error('worker already gone');
+          },
+        };
+      },
+    });
+    try {
+      await expect(parsePDF(bytes('%PDF'))).rejects.toMatchObject({
+        code: PARSER_ERRORS.INVALID_FILE,
+        message: expect.stringMatching(/encrypted/),
+      });
+    } finally {
+      restore();
+    }
+  });
 
 describe('EPUB parser', () => {
   test('reports a missing library when neither EPUB.js nor JSZip is available', async () => {
@@ -480,6 +560,151 @@ describe('EPUB parser', () => {
       );
     } finally {
       restoreEpub();
+      restoreZip();
+      dom.restore();
+    }
+  });
+
+  /**
+   * EPUB.js stand-in for URL-ownership tests. Each spine entry is
+   * `{ id, html?, failAfter? }`: `html` is the chapter body, and `failAfter`
+   * makes the NEXT spine item throw, i.e. after this chapter was read (and
+   * any image in it was resolved).
+   */
+  function createFakeEpubJs(spine, { onDestroy } = {}) {
+    return () => {
+      let pendingFailure = false;
+      return {
+        ready: Promise.resolve(),
+        navigation: { toc: [] },
+        spine: {
+          items: spine.map(({ id, html: body, failAfter }) => ({
+            href: `OEBPS/Text/${id}.xhtml`,
+            idref: id,
+            async load() {
+              if (pendingFailure) {
+                throw new Error('spine broke after an earlier chapter');
+              }
+              pendingFailure = Boolean(failAfter);
+              return { documentElement: { innerHTML: `<body>${body}</body>` } };
+            },
+          })),
+        },
+        archive: {
+          async getBlob(path) {
+            return path.endsWith('Images/lamp.png')
+              ? new Blob([PNG_BYTES], { type: 'image/png' })
+              : null;
+          },
+        },
+        async destroy() {
+          if (onDestroy) {
+            onDestroy();
+          }
+        },
+      };
+    };
+  }
+
+  /** Records every Object URL created, so a leaked URL is visible to a test. */  function trackCreatedURLs(dom) {
+    const created = [];
+    const originalCreate = dom.window.URL.createObjectURL;
+    dom.window.URL.createObjectURL = (blob) => {
+      const url = originalCreate(blob);
+      created.push(url);
+      return url;
+    };
+    return created;
+  }
+
+  test('drops an image-only EPUB.js chapter and revokes its image before the fallback', async () => {
+    const dom = installDOM();
+    // Chapter 1 holds only an image. It carries no text for the reader modes,
+    // so it is dropped, and the image it made readable must be revoked rather
+    // than parked after the attempt ends empty.
+    const restoreZip = setLibrary('JSZip', createFakeJSZip());
+    const restoreEpub = setLibrary(
+      'ePub',
+      createFakeEpubJs([
+        { id: 'ch1', html: '<p><img src="../Images/lamp.png" alt="Lamp"></p>' },
+        { id: 'ch2', html: '' },
+      ]),
+    );
+    const created = trackCreatedURLs(dom);
+    try {
+      const resources = [];
+      const result = await parseEPUB(await fixture('sample.epub'), undefined, resources);
+
+      // The packaged chapter reads through the JSZip fallback instead.
+      expect(result.chapters).toHaveLength(1);
+      expect(result.chapters[0].href).toBe('Text/chapter-1.xhtml');
+      // Two images were created: the dropped chapter's and the fallback's.
+      // Only the fallback's is handed over and live.
+      expect(created).toHaveLength(2);
+      expect(resources).toEqual([created[1]]);
+      expect(dom.liveObjectURLs()).toEqual(resources);
+      expect(result.chapters[0].content).toContain(`src="${resources[0]}"`);
+    } finally {
+      restoreEpub();
+      restoreZip();
+      dom.restore();
+    }
+  });
+
+  test('takes over publication and revokes the superseded URL when the fallback wins', async () => {
+    const dom = installDOM();
+    // The EPUB.js attempt publishes nothing (its only spine item is image-only
+    // but the archive yields no blob there), so the JSZip fallback runs with a
+    // strict CSP that blocks inline images. The fallback exposes no chapters
+    // and the whole parse rejects: nothing the first attempt held may stay.
+    const restoreZip = setLibrary(
+      'JSZip',
+      createFakeJSZip({
+        'OEBPS/Text/chapter-1.xhtml': '<h1> </h1>',
+      }),
+    );
+    const restoreEpub = setLibrary(
+      'ePub',
+      createFakeEpubJs([{ id: 'ch1', html: '<p><img src="../Images/missing.png" alt="Missing"></p>' }]),
+    );
+    try {
+      const resources = [];
+      const error = await parseEPUB(await fixture('sample.epub'), undefined, resources).catch(
+        (reason) => reason,
+      );
+
+      expect(error.code).toBe(PARSER_ERRORS.EMPTY_CONTENT);
+      expect(resources).toEqual([]);
+      expect(dom.liveObjectURLs()).toEqual([]);
+    } finally {
+      restoreEpub();
+      restoreZip();
+      dom.restore();
+    }
+  });
+
+  test('revokes the partial fallback URL when the JSZip attempt fails midway', async () => {
+    const dom = installDOM();
+    const restoreZip = setLibrary(
+      'JSZip',
+      createFakeJSZip({
+        'OEBPS/content.opf':
+          '<package><manifest><item id="ch1" href="Text/chapter-1.xhtml"/><item id="ch2" href="Text/chapter-2.xhtml"/></manifest><spine><itemref idref="ch1"/><itemref idref="ch2"/></spine></package>',
+        'OEBPS/Text/chapter-2.xhtml': () => new Error('corrupt chapter'),
+      }),
+    );
+    try {
+      const resources = [];
+      const error = await parseEPUB(await fixture('sample.epub'), undefined, resources).catch(
+        (reason) => reason,
+      );
+
+      // Chapter 1's image was created before the archive failed, and the
+      // whole parse rejects: the caller must not receive a dead URL.
+      expect(error.code).toBe(PARSER_ERRORS.INVALID_FILE);
+      expect(resources).toEqual([]);
+      expect(dom.liveObjectURLs()).toEqual([]);
+    } finally {
       restoreZip();
       dom.restore();
     }

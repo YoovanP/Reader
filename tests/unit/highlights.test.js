@@ -121,7 +121,20 @@ function flush() {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
+function wait(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Press that would arrive before a real click's mouseup/click on a button. */
+function pointerDown(element) {
+  const MouseEvent = element.ownerDocument.defaultView.MouseEvent;
+  element.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+}
+
 function click(element) {
+  // A real click is preceded by a press; the controller uses it to dismiss a
+  // popover that is not the target, so the harness sends it too.
+  pointerDown(element);
   element.dispatchEvent(
     new element.ownerDocument.defaultView.MouseEvent('click', { bubbles: true, cancelable: true }),
   );
@@ -215,16 +228,77 @@ describe('highlight helpers', () => {
         '',
         '## Opening',
         '',
-        '> <b>first</b>',
+        '> \\<b\\>first\\</b\\>',
         '> line two',
         '',
-        '**Note:** **not bold** & <script>',
+        '**Note:**',
+        '\\*\\*not bold\\*\\* \\& \\<script\\>',
         '',
         '## Middle',
         '',
         '> second',
         '',
       ].join('\n'),
+    );
+  });
+
+  test('keeps literal multiline quotes and notes from becoming structure', () => {
+    // Every field below is built at runtime, so the fixture itself never
+    // contains the block syntax it is testing.
+    const breaks = String.fromCharCode(10);
+    const backslash = String.fromCharCode(92);
+    const fence = String.fromCharCode(96, 96, 96);
+    const quote = ['# quote heading', '- quote item', '-', '> quoted text'].join(breaks);
+    const note = [
+      '# Heading',
+      '',
+      '<script>alert(1)</script>',
+      '- item',
+      '> quote',
+      '',
+      `${fence}js`,
+    ].join(breaks);
+    const markdown = buildMarkdown([{ chapterIndex: 0, startOffset: 0, quote, note }]);
+    // Headings only ever come from the exporter itself: the literal ones were
+    // escaped where they lived.
+    expect(markdown.match(/^#+ .*$/gm)).toEqual(['# Highlights', '## Chapter 1']);
+    const lines = markdown.split(breaks);
+    const quoteStart = lines.indexOf('> ' + backslash + '# quote heading');
+    expect(quoteStart).toBeGreaterThan(0);
+    expect(lines.slice(quoteStart, quoteStart + 5)).toEqual([
+      '> ' + backslash + '# quote heading',
+      '> ' + backslash + '- quote item',
+      '>',
+      '>',
+      '> ' + backslash + '> quoted text',
+    ]);
+    // The note is its own paragraph: every line escaped, blank lines as hard
+    // breaks, so it can never split into new blocks.
+    const noteStart = lines.indexOf('**Note:**') + 1;
+    expect(lines.slice(noteStart, noteStart + 7)).toEqual([
+      backslash + '# Heading',
+      backslash,
+      backslash + '<script' + backslash + '>alert(1)' + backslash + '</script' + backslash + '>',
+      backslash + '- item',
+      backslash + '> quote',
+      backslash,
+      backslash + fence + 'js',
+    ]);
+    expect(markdown).not.toMatch(/(?<!\\)<[a-z]/i);
+  });
+
+  test('escapes titles and chapter labels that look like markup', () => {
+    const breaks = String.fromCharCode(10);
+    const backslash = String.fromCharCode(92);
+    const label = '# Chapter' + breaks + 'Two';
+    const markdown = buildMarkdown([{ chapterIndex: 0, startOffset: 0, quote: 'q' }], {
+      title: '<img src=x> *t*',
+      chapters: [{ title: label }],
+    });
+    // The label becomes the section heading; it cannot split into two lines.
+    expect(markdown).toContain(breaks + '## ' + backslash + '# Chapter' + breaks);
+    expect(markdown.startsWith('# Highlights: ' + backslash + '<img src=x' + backslash + '>')).toBe(
+      true,
     );
   });
 
@@ -365,9 +439,7 @@ describe('highlights controller', () => {
   test('anchors text after an image and keeps Unicode offsets and punctuation', async () => {
     const library = makeLibrary();
     const emoji = String.fromCodePoint(0x1f680);
-    const chapters = [
-      { title: 'Maps', content: '<p>' + emoji + ' <img alt="Map">Open /read.</p>' },
-    ];
+    const chapters = [{ title: 'Maps', content: `<p>${emoji} <img alt="Map">Open /read.</p>` }];
     const { root, window } = boot({ library, chapters });
     await flush();
 
@@ -423,6 +495,8 @@ describe('highlights controller', () => {
       const panel = active.root.querySelector('.chapter-section');
       panel.id = `chapter-panel-${index}`;
       panel.setAttribute('data-chapter-index', String(index));
+      // The reader re-renders that chapter from source and repaints it, so the
+      // stored anchor is painted by the repaint rather than by the jump.
       active.controller.refresh();
     };
     const { root, window } = boot({ library, goToChapter });
@@ -432,6 +506,7 @@ describe('highlights controller', () => {
       chapterIndex: 1,
       ...visibleOffsetOf(CHAPTERS[1], 'letter twice'),
       quote: 'letter twice',
+      chapterHref: 'chapters/two.xhtml',
       createdAt: 2,
     });
     active.controller.refresh();
@@ -560,9 +635,12 @@ describe('highlights controller', () => {
         '',
         '## Opening',
         '',
-        '> lamp burned ',
+        // The stored quote starts after "lamp burned": trailing white space is
+        // outside the anchor and therefore outside the exported quote.
+        '> lamp burned',
         '',
-        '**Note:** Remember this.',
+        '**Note:**',
+        'Remember this.',
         '',
       ].join('\n'),
     );
@@ -640,7 +718,21 @@ describe('highlights controller', () => {
 
     click(findByAction(sidebar, 'export'));
     await flush();
-    expect(await downloads[0].text()).toContain('> <img src=x onerror=alert(1)>');
+    const markdown = await downloads[0].text();
+    const escaped = String.fromCharCode(92);
+    // Quotes and notes are copied with their markup escaped and their text
+    // intact: no tag, image, or script can survive the export.
+    const imageLine = markdown
+      .split(String.fromCharCode(10))
+      .find((line) => line.includes('img src=x'));
+    expect(imageLine).toBeTruthy();
+    expect(imageLine.startsWith('> ')).toBe(true);
+    expect(imageLine).not.toMatch(/(?<!\\)<[a-z]/i);
+    expect(imageLine.replaceAll(escaped, '')).toContain('<img src=x onerror=alert(1)>');
+    expect(markdown).toContain(
+      escaped + '<script' + escaped + '>alert(2)' + escaped + '</script' + escaped + '>',
+    );
+    expect(markdown).not.toMatch(/(?<!\\)<[a-z]/i);
   });
 
   test('destroy removes chrome, listeners, and highlight wrappers, and handles rerenders', async () => {
@@ -678,6 +770,293 @@ describe('highlights controller', () => {
     await flush();
     expect(window.document.getElementById('highlights-sidebar')).toBeNull();
     expect(() => controller.destroy()).not.toThrow();
+  });
+});
+
+describe('highlights regressions', () => {
+  const CROSS_CONTENT =
+    '<h2 id="h">Opening</h2><p id="p1">The lamp <em id="e">burned</em> low.</p>' +
+    '<p id="p2">Outside, <strong>rain</strong> falls.</p><p id="p3">End.</p>';
+  const CROSS_QUOTE = 'OpeningThe lamp burned low.Outside, ';
+  const crossChapters = [{ title: 'Crossing', href: 'chapters/one.xhtml', content: CROSS_CONTENT }];
+
+  function crossHighlight(overrides = {}) {
+    return {
+      id: 'cross',
+      bookId: 'book-1',
+      chapterIndex: 0,
+      startOffset: 0,
+      endOffset: CROSS_QUOTE.length,
+      quote: CROSS_QUOTE,
+      createdAt: 1,
+      ...overrides,
+    };
+  }
+
+  test('paints a selection crossing blocks inside each block without splitting or duplicating structure', async () => {
+    const library = makeLibrary();
+    const { root, controller } = boot({ library, chapters: crossChapters });
+    const panel = root.querySelector('#chapter-panel-0');
+    const originalHTML = panel.innerHTML;
+    // The stored quote runs from the heading through the first paragraph and
+    // into the next paragraph: it only makes sense spread over three blocks.
+    library.saved.set('cross', crossHighlight());
+    controller.refresh();
+    await flush();
+
+    const found = marks(root);
+    expect(found.length).toBeGreaterThan(1);
+    expect(found.map((mark) => mark.textContent).join('')).toBe(CROSS_QUOTE);
+    expect(found.every((mark) => mark.getAttribute('data-highlight-id') === 'cross')).toBe(true);
+    for (const id of ['h', 'p1', 'e', 'p2', 'p3']) {
+      expect(panel.querySelector(`#${id}`)).toBeTruthy();
+    }
+    expect(panel.children).toHaveLength(4);
+    expect(panel.querySelector('h2 > mark.reader-highlight').textContent).toBe('Opening');
+    // The first paragraph's own visible text is one portion, even though it
+    // contains the inline <em>; the next paragraph gets its own portion.
+    const portions = [...panel.querySelectorAll('mark.reader-highlight')];
+    expect(portions[0].parentNode).toBe(panel.querySelector('h2'));
+    expect(portions[1]).toBe(panel.querySelector('#p1 > mark.reader-highlight'));
+    expect(portions[1].textContent).toBe('The lamp burned low.');
+    expect(portions[2]).toBe(panel.querySelector('#p2 > mark.reader-highlight'));
+    expect(portions[2].textContent).toBe('Outside, ');
+    expect(found.every((mark) => mark.closest('h2, p, em, strong'))).toBe(true);
+    expect(panel.textContent).toBe('OpeningThe lamp burned low.Outside, rain falls.End.');
+
+    // Destroy unwraps every portion and restores the exact source markup.
+    controller.destroy();
+    expect(root.querySelectorAll('mark')).toHaveLength(0);
+    expect(panel.innerHTML).toBe(originalHTML);
+  });
+
+  test('selecting across blocks saves one aligned anchor and paints each block', async () => {
+    const library = makeLibrary();
+    const content = '<p id="p1">First paragraph ends</p><ul><li id="li">item one</li></ul>';
+    const chapters = [{ title: 'Blocks', content }];
+    const { root, window } = boot({ library, chapters });
+    await flush();
+    const first = root.querySelector('#p1').firstChild;
+    const item = root.querySelector('#li').firstChild;
+    const start = first.nodeValue.indexOf('ends');
+    const end = item.nodeValue.length;
+    selectText(window, first, start, item, end);
+    dispatch(root, 'mouseup');
+    await flush();
+    click(findByAction(window.document.getElementById('highlight-popover'), 'save'));
+    await flush();
+
+    const [record] = library.calls.save;
+    expect(record).toMatchObject({ quote: 'endsitem one' });
+    const text = visibleText(root.querySelector('#chapter-panel-0'));
+    expect(text.slice(record.startOffset, record.endOffset)).toBe(record.quote);
+    // The list survives; both blocks carry their own portion.
+    expect(root.querySelector('#chapter-panel-0 ul > li#li')).toBeTruthy();
+    expect(root.querySelector('#p1 > mark').textContent).toBe('ends');
+    expect(root.querySelector('#li > mark').textContent).toBe('item one');
+    expect(root.querySelectorAll('mark')).toHaveLength(2);
+
+    active.controller.destroy();
+    expect(root.querySelector('#chapter-panel-0').innerHTML).toBe(content);
+  });
+
+  test('rejects an overlong selection instead of storing a truncated quote', async () => {
+    const library = makeLibrary();
+    const long = 'word '.repeat(500).trim();
+    const chapters = [{ title: 'Long', content: `<p>${long}</p>` }];
+    const { root, window } = boot({ library, chapters });
+    await flush();
+    const text = root.querySelector('p').firstChild;
+    selectText(window, text, 0, text, text.nodeValue.length);
+    dispatch(root, 'mouseup');
+    await flush();
+    const popover = window.document.getElementById('highlight-popover');
+    expect(findByAction(popover, 'save').disabled).toBe(true);
+    click(findByAction(popover, 'save'));
+    await flush();
+    expect(library.calls.save).toHaveLength(0);
+    expect(window.document.getElementById('highlights-status').textContent).toMatch(/too long/);
+    expect(marks(root)).toHaveLength(0);
+  });
+
+  test('a jump needs matching context when another identical quote exists', async () => {
+    const library = makeLibrary();
+    const chapters = [
+      { title: 'Twice', content: '<p>Alpha the lamp burned. Beta the lamp burned.</p>' },
+    ];
+    const { root, window, controller } = boot({ library, chapters });
+    // Stored offsets hold copy #1, but the stored context belongs to copy #2.
+    const quote = 'the lamp burned';
+    library.saved.set('dupe', {
+      id: 'dupe',
+      bookId: 'book-1',
+      chapterIndex: 0,
+      startOffset: 0,
+      endOffset: quote.length,
+      quote,
+      prefix: 'Beta ',
+      suffix: '.',
+      createdAt: 1,
+    });
+    controller.refresh();
+    await flush();
+    // Painting never guesses either: both offsets and context must agree.
+    expect(marks(root)).toHaveLength(0);
+
+    click(findByAction(root, 'toggle-highlights'));
+    click(findByAction(window.document.getElementById('highlights-sidebar'), 'jump'));
+    await flush();
+    await flush();
+
+    // Copy #2 starts at offset 28: "Alpha the lamp burned. Beta " is 28 chars.
+    const found = marks(root);
+    expect(found).toHaveLength(1);
+    const text = visibleText(root.querySelector('#chapter-panel-0'));
+    expect(text.indexOf(quote, 21)).toBe(28);
+    expect(text.slice(0, 28).endsWith('Beta ')).toBe(true);
+    // The painted mark wraps copy #2, the copy whose stored context matches.
+    expect(found[0].previousSibling?.nodeValue?.endsWith('Beta ')).toBe(true);
+    expect(window.document.getElementById('highlights-status').textContent).toMatch(
+      /located by its text/,
+    );
+  });
+
+  test('a unique quote outside the stored offsets is found even past the old chapter end', async () => {
+    const library = makeLibrary();
+    const chapters = [{ title: 'Short', content: '<p>Alpha beta gamma delta epsilon.</p>' }];
+    const { root, window, controller } = boot({ library, chapters });
+    const { endOffset } = visibleOffsetOf(chapters[0], 'gamma');
+    library.saved.set('outside', {
+      id: 'outside',
+      bookId: 'book-1',
+      chapterIndex: 0,
+      // Both stored offsets sit past the end of the shorter chapter text.
+      startOffset: endOffset + 40,
+      endOffset: endOffset + 45,
+      quote: 'gamma',
+      prefix: 'beta ',
+      suffix: ' delta',
+      createdAt: 1,
+    });
+    controller.refresh();
+    await flush();
+    expect(marks(root)).toHaveLength(0);
+    click(findByAction(root, 'toggle-highlights'));
+    click(findByAction(window.document.getElementById('highlights-sidebar'), 'jump'));
+    await flush();
+    await flush();
+    expect(marks(root).map((mark) => mark.textContent)).toEqual(['gamma']);
+  });
+
+  test('a stale load for a previous book cannot overwrite the current book', async () => {
+    const library = makeLibrary();
+    let releaseFirst = null;
+    library.listHighlights = (bookId) => {
+      if (bookId !== 'book-1') {
+        return Promise.resolve([]);
+      }
+      return new Promise((resolve) => {
+        releaseFirst = () =>
+          resolve([
+            { id: 'old', bookId, chapterIndex: 0, startOffset: 0, endOffset: 3, quote: 'The' },
+          ]);
+      });
+    };
+    const { root, window, controller } = boot({ library });
+    expect(typeof releaseFirst).toBe('function');
+    controller.refresh('book-2');
+    await flush();
+    releaseFirst();
+    await flush();
+    expect(window.document.getElementById('highlights-status').textContent).toBe('');
+    expect(
+      window.document.getElementById('highlights-sidebar').querySelectorAll('.highlight-entry'),
+    ).toHaveLength(0);
+    expect(marks(root)).toHaveLength(0);
+  });
+
+  test('a save that finishes after a book switch touches nothing in the new book', async () => {
+    const library = makeLibrary();
+    let releaseSave = null;
+    library.saveHighlight = (record) =>
+      new Promise((resolve) => {
+        releaseSave = () => {
+          library.saved.set(record.id, { ...record });
+          resolve();
+        };
+      });
+    const { root, window, controller } = boot({ library });
+    await flush();
+    const paragraph = root.querySelector('#chapter-panel-0 p');
+    selectText(window, paragraph.firstChild, 0, paragraph.firstChild, 3);
+    dispatch(root, 'mouseup');
+    await flush();
+    click(findByAction(window.document.getElementById('highlight-popover'), 'save'));
+    await flush();
+    expect(typeof releaseSave).toBe('function');
+
+    controller.refresh('book-2');
+    await flush();
+    releaseSave();
+    await flush();
+    expect(window.document.getElementById('highlights-status').textContent).toBe('');
+    expect(marks(root)).toHaveLength(0);
+    expect(
+      window.document.getElementById('highlights-sidebar').querySelectorAll('.highlight-entry'),
+    ).toHaveLength(0);
+  });
+
+  test('a save that finishes after destroy leaves the torn-down UI alone', async () => {
+    const library = makeLibrary();
+    let releaseSave = null;
+    library.saveHighlight = () => new Promise((resolve) => (releaseSave = resolve));
+    const { root, window, controller } = boot({ library });
+    await flush();
+    const sidebar = window.document.getElementById('highlights-sidebar');
+    click(findByAction(root, 'toggle-highlights'));
+    const status = window.document.getElementById('highlights-status');
+    expect(status).toBeTruthy();
+    const paragraph = root.querySelector('#chapter-panel-0 p');
+    selectText(window, paragraph.firstChild, 0, paragraph.firstChild, 3);
+    dispatch(root, 'mouseup');
+    await flush();
+    click(findByAction(window.document.getElementById('highlight-popover'), 'save'));
+    await flush();
+    expect(typeof releaseSave).toBe('function');
+
+    controller.destroy();
+    expect(status.isConnected).toBe(false);
+    expect(sidebar.isConnected).toBe(false);
+    releaseSave();
+    await flush();
+    expect(status.textContent).toBe('');
+    expect(sidebar.querySelectorAll('.highlight-entry')).toHaveLength(0);
+    expect(window.document.getElementById('highlights-sidebar')).toBeNull();
+    expect(marks(root)).toHaveLength(0);
+  });
+
+  test('a pending jump stops for a new book instead of reporting on the old chapter', async () => {
+    const library = makeLibrary();
+    const { root, window, controller } = boot({ library });
+    library.saved.set('pending', {
+      id: 'pending',
+      bookId: 'book-1',
+      chapterIndex: 0,
+      startOffset: 0,
+      endOffset: 4,
+      quote: 'nope',
+      createdAt: 1,
+    });
+    controller.refresh();
+    await flush();
+    click(findByAction(root, 'toggle-highlights'));
+    const status = window.document.getElementById('highlights-status');
+    click(findByAction(window.document.getElementById('highlights-sidebar'), 'jump'));
+    await flush();
+    // Switch books while the retry loop is still running.
+    controller.refresh('book-2');
+    await wait(600);
+    expect(status.textContent).not.toMatch(/no longer in/);
   });
 });
 

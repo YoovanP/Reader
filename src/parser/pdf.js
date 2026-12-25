@@ -229,9 +229,13 @@ export async function parsePDF(arrayBuffer, onProgress) {
 
   const library = getPdfLibrary();
   let pdf;
+  const loadingTask = library.getDocument({ data: arrayBuffer, isEvalSupported: false });
   try {
-    pdf = await library.getDocument({ data: arrayBuffer, isEvalSupported: false }).promise;
+    pdf = await loadingTask.promise;
   } catch (error) {
+    // A rejected document leaves its worker running; tear the loading task
+    // down before reporting so a retry does not stack up PDF.js workers.
+    await destroyPdfLoadingTask(loadingTask);
     throw parserError(
       PARSER_ERRORS.INVALID_FILE,
       'This PDF could not be opened. Check that the file is a valid, unencrypted PDF.',
@@ -264,6 +268,22 @@ async function destroyPdfDocument(pdf) {
   }
 }
 
+/**
+ * Releases a loading task that never produced a document (for example a
+ * corrupt or password-protected file). PDF.js keeps a worker alive behind a
+ * failed `promise`, so every rejected load is destroyed here.
+ */
+async function destroyPdfLoadingTask(loadingTask) {
+  if (typeof loadingTask?.destroy !== 'function') {
+    return;
+  }
+  try {
+    await loadingTask.destroy();
+  } catch (error) {
+    // The load already failed; a failed cleanup must not mask that error.
+    console.warn('Could not release the failed PDF loading task.', error);
+  }
+}
 async function readPdfPages(pdf, numPages, onProgress) {
   const outlineTitles = await buildOutlineTitles(pdf);
   const chapters = [];

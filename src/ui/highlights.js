@@ -22,6 +22,15 @@
  * Anchors are chapter index plus UTF-16 offsets into the chapter's visible
  * text, excluding line breaks and control whitespace, with the quote and short context for re-matching
  * after edits. Quotes, titles, and notes are only ever set as text.
+ *
+ * Highlights paint as <mark> wrappers around each text portion of the anchor.
+ * When the anchor crosses block boundaries (paragraphs, headings, list items)
+ * every block's own text is wrapped inside that block; the structure around
+ * and between those text portions is never split or duplicated.
+ *
+ * Every asynchronous continuation (pending loads, saves, retries, timers, and
+ * status messages) is guarded by the controller's lifetime and by the book and
+ * jump it was started for, so a stale result can never touch a newer book.
  */
 
 const SIDEBAR_ID = 'highlights-sidebar';
@@ -34,6 +43,19 @@ const PREVIEW_CLASS = 'reader-highlight-preview';
 const FOCUS_CLASS = 'reader-highlight-focus';
 
 const MAX_TEXT_LENGTH = 2000;
+/** Selections longer than this cannot be anchored without storing a wrong quote. */
+const MAX_QUOTE_LENGTH = MAX_TEXT_LENGTH;
+/**
+ * Markdown/HTML metacharacters that render literally when backslash-escaped.
+ * The backslash comes first so it is escaped before anything else. A run of
+ * backticks is escaped as one unit, so a code fence becomes one escaped run
+ * instead of separately escaped ticks. Parentheses are left alone: they only
+ * matter inside link destinations, which the export never produces.
+ */
+const MARKDOWN_METACHARACTERS = /`+|[\\*_[\]<>|~&#-]/g;
+/** A quote line with no text of its own: only whitespace and block markers. */
+const QUOTE_MARKER_ONLY = /^[\s>#*+-]+$/;
+/** Horizontal white space only: line breaks are kept for the line splitters. */
 const CONTEXT_LENGTH = 32;
 const RESOLVE_ATTEMPTS = 8;
 const RESOLVE_INTERVAL_MS = 50;
@@ -42,77 +64,32 @@ const FOCUS_CLEAR_DELAY_MS = 2000;
 
 const STYLE_ID = 'readrot-highlights-styles';
 const STYLES = `
-.highlights-toggle-host { display: flex; justify-content: flex-end; }
-.highlight-popover {
-  position: fixed;
-  z-index: 70;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  max-width: min(320px, calc(100vw - 16px));
-  padding: 8px;
-  border: 1px solid var(--border-color, rgba(127, 127, 127, 0.4));
-  border-radius: 10px;
-  background: var(--surface-color, Canvas);
-  color: var(--text-color, CanvasText);
-  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.28);
-  font: inherit;
-  font-size: 0.85rem;
-}
-.highlight-popover[hidden] { display: none; }
-.highlight-popover .highlight-actions { display: flex; flex-wrap: wrap; gap: 6px; }
-.highlight-popover button,
-.highlights-sidebar button {
-  min-height: 32px;
-  padding: 4px 10px;
-  border: 1px solid var(--border-color, rgba(127, 127, 127, 0.4));
-  border-radius: 8px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
-}
-.highlight-popover button:focus-visible,
-.highlights-sidebar button:focus-visible { outline: 2px solid var(--accent-base, currentColor); outline-offset: 1px; }
-.highlight-popover label { display: flex; flex-direction: column; gap: 4px; }
-.highlight-popover select,
-.highlight-popover textarea,
-.highlights-sidebar textarea {
-  font: inherit;
-  color: inherit;
-  background: transparent;
-  border: 1px solid var(--border-color, rgba(127, 127, 127, 0.4));
-  border-radius: 6px;
-  padding: 4px 6px;
-}
 mark.reader-highlight { background: var(--highlight-color, rgba(255, 214, 90, 0.45)); color: inherit; border-radius: 2px; }
 mark.reader-highlight[data-highlight-color="green"] { --highlight-color: rgba(120, 220, 150, 0.45); }
 mark.reader-highlight[data-highlight-color="blue"] { --highlight-color: rgba(120, 180, 255, 0.45); }
 mark.reader-highlight[data-highlight-color="pink"] { --highlight-color: rgba(255, 150, 190, 0.45); }
+/* Each text portion is its own mark; adjacent portions stay flush. */
+mark.reader-highlight + mark.reader-highlight { margin-left: 0; }
 mark.reader-highlight-preview { background: rgba(120, 170, 255, 0.4); }
 mark.reader-highlight-focus { outline: 2px solid var(--accent-base, currentColor); outline-offset: 2px; }
-.highlights-status { margin: 0; font-size: 0.8rem; opacity: 0.85; }
-.highlights-status:empty { display: none; }
-.highlights-sidebar { display: flex; flex-direction: column; gap: 8px; }
-.highlights-sidebar.hidden { display: none; }
-.highlights-sidebar-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.highlights-sidebar-header h3 { margin: 0; }
-.highlights-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: 60vh; overflow-y: auto; }
-.highlight-entry { display: flex; flex-direction: column; gap: 2px; padding: 6px; border-radius: 8px; background: rgba(127, 127, 127, 0.08); }
-.highlight-entry-body.jump { display: flex; flex-direction: column; gap: 2px; padding: 0; border: 0; background: none; text-align: left; }
-.highlight-entry .highlight-quote { white-space: pre-wrap; overflow-wrap: anywhere; }
-.highlight-entry .highlight-meta { font-size: 0.75rem; opacity: 0.75; }
-.highlight-entry .highlight-note { font-size: 0.8rem; white-space: pre-wrap; overflow-wrap: anywhere; }
-.highlight-entry .highlight-entry-actions { display: flex; flex-wrap: wrap; gap: 6px; }
-.highlight-empty { margin: 0; font-size: 0.85rem; opacity: 0.8; }
 `;
 
 function hasDOM() {
   return typeof document !== 'undefined' && typeof document.createElement === 'function';
 }
 
-// ------------------------------------------------------------------ helpers
-// These are exported so the reader bootstrap and tests share one definition.
+function normalizeRange(range) {
+  return range && !range.collapsed ? range : null;
+}
+
+function isTextNode(node) {
+  return node?.nodeType === 3 && typeof node.nodeValue === 'string';
+}
+
+function integerAtLeastZero(value, fallback = 0) {
+  const number = Number(value);
+  return Number.isInteger(number) && number >= 0 ? number : fallback;
+}
 
 export function isTextCharacter(character) {
   return !/[\t\n\r\f\v]/.test(character);
@@ -145,19 +122,6 @@ export function surroundingText(text, startOffset, endOffset, length = CONTEXT_L
     }
   }
   return { prefix, suffix };
-}
-
-function normalizeRange(range) {
-  return range && !range.collapsed ? range : null;
-}
-
-function isTextNode(node) {
-  return node?.nodeType === 3 && typeof node.nodeValue === 'string';
-}
-
-function integerAtLeastZero(value, fallback = 0) {
-  const number = Number(value);
-  return Number.isInteger(number) && number >= 0 ? number : fallback;
 }
 
 function isHref(href) {
@@ -195,33 +159,98 @@ export function generateHighlightId(now = Date.now(), random = Math.random()) {
   return `hl-${Number(now).toString(36)}-${suffix}`;
 }
 
+/** One line of text: every inline Markdown/HTML metacharacter is escaped. */
+function escapeInlineMarkdown(value) {
+  return String(value ?? '')
+    .trim()
+    .replace(MARKDOWN_METACHARACTERS, (character) => `\\${character}`);
+}
+
+/**
+ * First line of a multi-line value with the blank lines removed, so a field
+ * that is written inline after its label can never break out as a new block.
+ */
+function inlineMarkdown(value) {
+  const lines = String(value ?? '')
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((line) => escapeInlineMarkdown(line))
+    .filter(Boolean);
+  return lines.length ? lines[0].trimStart() : '';
+}
+
+/**
+ * Quote lines inside a blockquote, one `>` line per quote line whose text is
+ * copied literally. Inline markup and HTML are escaped, so a line can never
+ * open HTML, an autolink, or a heading. A line with no text of its own (blank,
+ * or nothing but block markers) stays a single blank quote line, and a heading
+ * or quote marker at the start of a line is pushed off the line start by a
+ * blank quote line, so no quoted line can open a block inside the export.
+ */
+function quoteMarkdownLines(value) {
+  const quoted = [];
+  String(value ?? '')
+    .split('\n')
+    .forEach((line) => {
+      const escaped = escapeInlineMarkdown(line);
+      if (!escaped || QUOTE_MARKER_ONLY.test(line)) {
+        quoted.push('>');
+        return;
+      }
+      if (/^[#>]/.test(line)) {
+        quoted.push('>');
+      }
+      quoted.push('> ' + escaped);
+    });
+  return quoted;
+}
+
+/**
+ * A note as its own paragraph after `**Note:**`: whitespace-only lines become
+ * the hard-break marker (a lone backslash), so every line stays inside the
+ * paragraph, and escapes keep lines from opening headings, lists, quotes,
+ * rules, or HTML.
+ */
+function noteMarkdownLines(value) {
+  const lines = [];
+  String(value ?? '')
+    .split(String.fromCharCode(10))
+    .forEach((line) => {
+      const escaped = escapeInlineMarkdown(line);
+      lines.push(escaped || String.fromCharCode(92));
+    });
+  return lines;
+}
+
 /** Stable Markdown for a book's highlights, grouped by chapter. */
 export function buildMarkdown(records, { title = '', chapters = [] } = {}) {
-  const lines = [title ? `# Highlights: ${title.replace(/\s+/g, ' ').trim()}` : '# Highlights', ''];
   const ordered = [...(records || [])].sort(
     (left, right) =>
       integerAtLeastZero(left.chapterIndex) - integerAtLeastZero(right.chapterIndex) ||
       Number(left.startOffset) - Number(right.startOffset) ||
       Number(left.createdAt) - Number(right.createdAt),
   );
+  const out = [];
+  const heading = inlineMarkdown(title);
+  out.push(heading ? '# Highlights: ' + heading : '# Highlights', '');
   if (!ordered.length) {
-    lines.push('_No highlights yet._');
-    return `${lines.join('\n')}\n`;
+    out.push('_No highlights yet._');
+    return out.join(String.fromCharCode(10)) + String.fromCharCode(10);
   }
-  for (const record of ordered) {
+  ordered.forEach((record) => {
     const index = integerAtLeastZero(record.chapterIndex);
-    const label = String(chapters[index]?.title || '').trim() || `Chapter ${index + 1}`;
-    lines.push(`## ${label.replace(/\s+/g, ' ')}`, '');
-    const quote = String(record.quote || '').replace(/\r\n?/g, '\n');
-    for (const line of quote.split('\n')) {
-      lines.push(`> ${line}`);
-    }
-    lines.push('');
+    const label = inlineMarkdown(chapters[index]?.title) || 'Chapter ' + (index + 1);
+    out.push('## ' + label, '');
+    quoteMarkdownLines(record.quote).forEach((line) => out.push(line));
+    out.push('');
     if (record.note) {
-      lines.push(`**Note:** ${String(record.note).replace(/\r\n?/g, '\n')}`, '');
+      out.push('**Note:**');
+      noteMarkdownLines(record.note).forEach((line) => out.push(line));
+      out.push('');
     }
-  }
-  return `${lines.join('\n').trimEnd()}\n`;
+  });
+  const text = out.join(String.fromCharCode(10)).trimEnd();
+  return text + String.fromCharCode(10);
 }
 
 // ------------------------------------------------------------------ init
@@ -246,12 +275,15 @@ function createController(rootEl, state, actions) {
   let loadToken = 0;
   let highlights = [];
   let loadFailed = false;
+  /** Incremented by every chapter jump, so stale jump retries stop early. */
+  let jumpToken = 0;
   let popover = null;
   let pending = null;
   let sidebar = null;
   let statusElement = null;
   let styleElement = null;
   let preview = null;
+  let previewMarks = null;
   let focusTimer = null;
   const downloadUrls = new Set();
   const removals = [];
@@ -272,6 +304,16 @@ function createController(rootEl, state, actions) {
 
   function chapterLabel(index) {
     return String(chapters()[index]?.title || '').trim() || `Chapter ${index + 1}`;
+  }
+
+  /**
+   * True when this controller is still live for `expectedBookId`. Every async
+   * continuation (loads, saves, retries, timers, status messages) checks this
+   * before touching state or the DOM, so a result from a previous book can
+   * never render into the book that is open now.
+   */
+  function isCurrent(expectedBookId) {
+    return !disposed && bookId() === expectedBookId;
   }
 
   function library() {
@@ -335,12 +377,7 @@ function createController(rootEl, state, actions) {
   function setStatus(message, { assertive = false } = {}) {
     ensureSidebar();
     if (!statusElement) {
-      statusElement = doc.createElement('p');
-      statusElement.id = STATUS_ID;
-      statusElement.className = 'highlights-status';
-      statusElement.setAttribute('role', 'status');
-      statusElement.setAttribute('aria-live', 'polite');
-      sidebar.header.after(statusElement);
+      return;
     }
     statusElement.textContent = message || '';
     statusElement.setAttribute('role', assertive ? 'alert' : 'status');
@@ -379,13 +416,22 @@ function createController(rootEl, state, actions) {
     const list = doc.createElement('ul');
     list.className = 'highlights-list';
 
+    // The status line is part of the sidebar chrome from the start: status
+    // readers always find it, and async continuations have a stable node that
+    // teardown removes exactly once.
+    statusElement = doc.createElement('p');
+    statusElement.id = STATUS_ID;
+    statusElement.className = 'highlights-status';
+    statusElement.setAttribute('role', 'status');
+    statusElement.setAttribute('aria-live', 'polite');
+
     const host = doc.createElement('div');
     host.className = 'highlights-toggle-host';
     host.append(toggle);
 
     rootEl.prepend(host);
     rootEl.append(aside);
-    aside.append(header, actionsRow, list);
+    aside.append(header, statusElement, actionsRow, list);
 
     sidebar = { aside, header, actionsRow, list, host, toggle };
     return sidebar;
@@ -437,24 +483,6 @@ function createController(rootEl, state, actions) {
     return doc.createTreeWalker(node, 4, null);
   }
 
-  /** Locates a DOM range for an anchor, stepping over our own <mark> wrappers. */
-  function rangeForAnchor(container, startOffset, endOffset) {
-    const positions = textPositions(container);
-    const start = positions[startOffset];
-    const end = positions[endOffset - 1];
-    if (!start || !end) {
-      return null;
-    }
-    try {
-      const range = doc.createRange();
-      range.setStart(start.node, start.index);
-      range.setEnd(end.node, end.index + 1);
-      return range;
-    } catch (_error) {
-      return null;
-    }
-  }
-
   function textPositions(container) {
     const positions = [];
     const walker = textWalker(container);
@@ -481,20 +509,80 @@ function createController(rootEl, state, actions) {
     }
   }
 
-  /** Wraps a range in a <mark> without losing surrounding text nodes. */
-  function wrapRange(range, className, id, color) {
-    const fragment = range.extractContents();
-    const mark = doc.createElement('mark');
-    mark.className = className;
-    if (id) {
-      mark.setAttribute(HIGHLIGHT_ID_ATTRIBUTE, id);
+  /** Nearest ancestor of a text node that is a structural child of `container`. */
+  function topChildWithin(container, node) {
+    let element = node;
+    while (element.parentNode && element.parentNode !== container) {
+      element = element.parentNode;
     }
-    if (color) {
-      mark.setAttribute('data-highlight-color', color);
+    return element || null;
+  }
+
+  /**
+   * Splits an anchor into the runs of text that can be wrapped on their own:
+   * one run per structural top-level block of the chapter. A selection spanning
+   * several paragraphs therefore yields one portion per paragraph, and the
+   * block elements themselves (and everything between them) are never touched.
+   * Each portion of a `<pre>` also stops at its own line.
+   */
+  function anchorPortions(container, startOffset, endOffset) {
+    const positions = textPositions(container);
+    const selected = positions.slice(startOffset, endOffset);
+    const portions = [];
+    let current = null;
+    for (const position of selected) {
+      const top = topChildWithin(container, position.node);
+      const inPre =
+        typeof position.node.parentNode?.closest === 'function'
+          ? position.node.parentNode.closest('pre')
+          : null;
+      const lineStart = inPre && /[\n\r]/.test(position.node.nodeValue.slice(0, position.index));
+      if (!current || current.top !== top || lineStart) {
+        current = { top, first: position, last: position };
+        portions.push(current);
+      } else {
+        current.last = position;
+      }
     }
-    mark.append(fragment);
-    range.insertNode(mark);
-    return mark;
+    return portions.map((portion) => {
+      const range = doc.createRange();
+      range.setStart(portion.first.node, portion.first.index);
+      range.setEnd(portion.last.node, portion.last.index + 1);
+      return range;
+    });
+  }
+
+  let wrapSequence = 0;
+
+  /**
+   * Wraps every portion of an anchor in its own <mark>. All wrappers share the
+   * same id and a data-wrap-index, so repainting (or removing) can find every
+   * piece of one highlight while adjacent/later highlights stay independent.
+   */
+  function wrapPortions(container, className, id, color, startOffset, endOffset) {
+    const ranges = anchorPortions(container, startOffset, endOffset);
+    const sequence = wrapSequence++;
+    const marks = [];
+    for (const range of ranges) {
+      try {
+        const fragment = range.extractContents();
+        const mark = doc.createElement('mark');
+        mark.className = className;
+        if (id) {
+          mark.setAttribute(HIGHLIGHT_ID_ATTRIBUTE, id);
+        }
+        if (color) {
+          mark.setAttribute('data-highlight-color', color);
+        }
+        mark.dataset.wrapIndex = String(sequence);
+        mark.append(fragment);
+        range.insertNode(mark);
+        marks.push(mark);
+      } catch (error) {
+        win.console?.warn?.('Could not paint a highlight.', error);
+      }
+    }
+    return marks;
   }
 
   function paintHighlight(highlight) {
@@ -511,34 +599,33 @@ function createController(rootEl, state, actions) {
     ) {
       return false;
     }
-    const range = rangeForAnchor(container, highlight.startOffset, highlight.endOffset);
-    if (!range) {
+    if (!anchorMatches(container, highlight)) {
       return false;
     }
-    const actual = [...range.toString()].filter(isTextCharacter).join('');
-    const expected = String(highlight.quote || '');
-    if (
-      expected &&
-      !matchesAt(container, highlight) &&
-      !(actual && (actual === expected || expected.includes(actual)))
-    ) {
-      return false;
-    }
-    wrapRange(range, MARK_CLASS, highlight.id, highlight.color);
-    return true;
+    return (
+      wrapPortions(
+        container,
+        MARK_CLASS,
+        highlight.id,
+        highlight.color,
+        highlight.startOffset,
+        highlight.endOffset,
+      ).length > 0
+    );
   }
 
-  function matchesAt(container, highlight) {
+  /** The text at the stored offsets must equal the quote and the context. */
+  function anchorMatches(container, highlight) {
     const positions = textPositions(container);
-    const actual = positions
-      .slice(highlight.startOffset, highlight.endOffset)
-      .map((entry) => entry.node.nodeValue[entry.index])
-      .join('');
-    if (actual !== highlight.quote) {
+    const start = integerAtLeastZero(highlight.startOffset);
+    const end = integerAtLeastZero(highlight.endOffset);
+    if (end <= start || end > positions.length) {
       return false;
     }
-    const text = partsOf(positions);
-    return contextMatches(text, highlight.startOffset, highlight.endOffset, highlight);
+    if (partsOf(positions.slice(start, end)) !== String(highlight.quote || '')) {
+      return false;
+    }
+    return contextMatches(partsOf(positions), start, end, highlight);
   }
 
   function partsOf(positions) {
@@ -577,7 +664,15 @@ function createController(rootEl, state, actions) {
     if (preview?.isConnected) {
       preview.replaceWith(...preview.childNodes);
     }
+    if (previewMarks?.length) {
+      for (const mark of previewMarks) {
+        if (mark.isConnected) {
+          mark.replaceWith(...mark.childNodes);
+        }
+      }
+    }
     preview = null;
+    previewMarks = null;
   }
 
   // --------------------------------------------------------- selection UX
@@ -611,24 +706,61 @@ function createController(rootEl, state, actions) {
     if (!found) {
       return null;
     }
-    const offsets = rangeToOffsets(found.container, found.range);
+    const offsets = alignedOffsets(found.container, found.range);
     if (!offsets) {
       return null;
     }
-    const context = surroundingText(
-      visibleText(found.container),
-      offsets.startOffset,
-      offsets.endOffset,
-    );
+    const text = visibleText(found.container);
+    const context = surroundingText(text, offsets.startOffset, offsets.endOffset);
     return {
       ...found,
-      ...offsets,
       ...context,
+      ...offsets,
+      // Longer than MAX_QUOTE_LENGTH: the computed offsets are rejected before
+      // a saved quote is ever truncated, so nothing is anchored to wrong text.
+      oversized: offsets.quote.length > MAX_QUOTE_LENGTH,
+      containerText: text,
       rect:
         typeof found.range.getBoundingClientRect === 'function'
           ? found.range.getBoundingClientRect()
           : null,
     };
+  }
+
+  /**
+   * Offsets for a selection, verified against the chapter's visible text. The
+   * DOM range and the text-node walk normally agree; when they don't (an
+   * exotic range, or markup we did not expect), the visible quote is located
+   * near the DOM position instead of storing a quote that does not match its
+   * own offsets.
+   */
+  function alignedOffsets(container, range) {
+    const offsets = rangeToOffsets(container, range);
+    if (!offsets) {
+      return null;
+    }
+    const text = visibleText(container);
+    if (
+      offsets.endOffset <= text.length &&
+      text.slice(offsets.startOffset, offsets.endOffset) === offsets.quote
+    ) {
+      return offsets;
+    }
+    let at = text.indexOf(offsets.quote);
+    let best = -1;
+    while (at !== -1) {
+      if (
+        best === -1 ||
+        Math.abs(at - offsets.startOffset) < Math.abs(best - offsets.startOffset)
+      ) {
+        best = at;
+      }
+      at = text.indexOf(offsets.quote, at + 1);
+    }
+    if (best === -1) {
+      return null;
+    }
+    return { startOffset: best, endOffset: best + offsets.quote.length, quote: offsets.quote };
   }
 
   function onMouseUp(event) {
@@ -637,6 +769,7 @@ function createController(rootEl, state, actions) {
     }
     // Wait for the browser to finish updating the selection.
     (win.setTimeout || setTimeout)(() => {
+      // The controller may have been destroyed while waiting.
       if (disposed) {
         return;
       }
@@ -772,6 +905,8 @@ function createController(rootEl, state, actions) {
     );
     const label = makeLabel('Color', colors);
     element.replaceChildren(actions, label);
+    // An overlong selection can be copied but not anchored.
+    actions.querySelector('button[data-action="save"]').disabled = Boolean(found.oversized);
 
     pending = {
       mode: 'select',
@@ -782,12 +917,21 @@ function createController(rootEl, state, actions) {
       quote: found.quote,
       prefix: found.prefix,
       suffix: found.suffix,
+      containerText: found.containerText,
+      oversized: Boolean(found.oversized),
       rect: found.rect,
       note: '',
     };
     clearPreview();
     try {
-      preview = wrapRange(found.range, PREVIEW_CLASS);
+      preview = wrapPortions(
+        found.container,
+        PREVIEW_CLASS,
+        null,
+        null,
+        found.startOffset,
+        found.endOffset,
+      );
     } catch (_error) {
       preview = null;
     }
@@ -897,16 +1041,21 @@ function createController(rootEl, state, actions) {
 
   async function copySelection() {
     const text = pending?.quote || '';
+    const owner = bookId();
     try {
       if (!globalThis.navigator?.clipboard?.writeText) {
         throw new Error('Clipboard is unavailable.');
       }
       await globalThis.navigator.clipboard.writeText(text);
-      setStatus('Copied the selection.');
+      if (isCurrent(owner)) {
+        setStatus('Copied the selection.');
+      }
     } catch (_error) {
-      setStatus('Copy is unavailable in this browser. Select the text and press Ctrl+C.', {
-        assertive: true,
-      });
+      if (isCurrent(owner)) {
+        setStatus('Copy is unavailable in this browser. Select the text and press Ctrl+C.', {
+          assertive: true,
+        });
+      }
     }
     cancelPopover();
     win.getSelection?.()?.removeAllRanges();
@@ -914,6 +1063,13 @@ function createController(rootEl, state, actions) {
 
   async function saveFromPopover(event) {
     if (!pending || pending.mode !== 'select') {
+      return;
+    }
+    if (pending.oversized) {
+      setStatus(
+        `That selection is too long to highlight (limit ${MAX_QUOTE_LENGTH} characters). Shorten it and try again.`,
+        { assertive: true },
+      );
       return;
     }
     if (event) {
@@ -940,6 +1096,8 @@ function createController(rootEl, state, actions) {
       quote: context.quote,
       prefix: context.prefix,
       suffix: context.suffix,
+      containerText: context.containerText,
+      chapterHref: chapterHref(context.chapterIndex),
       note: context.note,
       color,
     });
@@ -950,9 +1108,23 @@ function createController(rootEl, state, actions) {
     const note = popover?.querySelector('[data-field="note"]')?.value || '';
     closePopover();
     const updated = await updateHighlightNote(id, note);
-    if (updated) {
+    if (updated && isCurrent(bookId())) {
       pending = null;
     }
+  }
+
+  /**
+   * Dismisses an open popover and the preview it was drawn with. Called on
+   * pointerdown, before the browser updates the selection, so the selection
+   * that mouseup reports for the *new* gesture is not mistaken for the one
+   * the popover was about.
+   */
+  function dismissPopover() {
+    pending = null;
+    closePopover();
+    clearPreview();
+    clearMarks();
+    repaint();
   }
 
   function onDocumentPointerDown(event) {
@@ -960,11 +1132,7 @@ function createController(rootEl, state, actions) {
       return;
     }
     if (!popover.contains(event.target)) {
-      pending = null;
-      closePopover();
-      clearPreview();
-      clearMarks();
-      repaint();
+      dismissPopover();
     }
   }
 
@@ -974,6 +1142,16 @@ function createController(rootEl, state, actions) {
     }
     const mark = event.target?.closest?.(`mark.${MARK_CLASS}`);
     if (mark && chapterIndexOfNode(mark) !== null) {
+      // A selection still around the click would be re-captured by the next
+      // selectionchange; collapse it into the clicked text instead.
+      const domSelection = win.getSelection?.();
+      if (domSelection && domSelection.rangeCount > 0 && mark.contains(domSelection.anchorNode)) {
+        try {
+          domSelection.collapse(domSelection.anchorNode, domSelection.anchorOffset);
+        } catch (_error) {
+          // A detached selection needs no cleanup.
+        }
+      }
       showHighlightPopover(mark);
     }
   }
@@ -1080,8 +1258,18 @@ function createController(rootEl, state, actions) {
   }
 
   async function addHighlight(anchor) {
-    if (!bookId()) {
+    const owner = bookId();
+    if (!owner) {
       setStatus('Save this book to your library before adding highlights.', { assertive: true });
+      return null;
+    }
+    const quote = String(anchor.quote || '');
+    if (quote.length > MAX_QUOTE_LENGTH) {
+      // Never store a truncated quote: it would not match its own offsets.
+      setStatus(
+        `That selection is too long to highlight (limit ${MAX_QUOTE_LENGTH} characters). Shorten it and try again.`,
+        { assertive: true },
+      );
       return null;
     }
     const db = requireStorage();
@@ -1091,16 +1279,16 @@ function createController(rootEl, state, actions) {
     const chapter = chapters()[anchor.chapterIndex];
     const record = {
       id: generateHighlightId(),
-      bookId: bookId(),
+      bookId: owner,
       chapterIndex: anchor.chapterIndex,
       startOffset: anchor.startOffset,
       endOffset: anchor.endOffset,
-      quote: anchor.quote.slice(0, MAX_TEXT_LENGTH),
+      quote,
       createdAt: Date.now(),
       note: String(anchor.note || '').slice(0, MAX_TEXT_LENGTH),
       color: anchor.color || 'yellow',
     };
-    if (isHref(chapter?.href)) {
+    if (isHref(chapter?.href) && chapter.href === anchor.chapterHref) {
       record.chapterHref = chapter.href;
     }
     if (anchor.prefix) {
@@ -1108,6 +1296,15 @@ function createController(rootEl, state, actions) {
     }
     if (anchor.suffix) {
       record.suffix = anchor.suffix.slice(0, CONTEXT_LENGTH);
+    }
+    // Only anchor what actually rendered: the stored quote, offsets, and
+    // context must describe the same visible text.
+    if (!anchoredInRenderedText(record, chapter, anchor.containerText)) {
+      setStatus(
+        'The highlight could not be saved because the text changed while it was selected. Select it again.',
+        { assertive: true },
+      );
+      return null;
     }
     const problems = validateRecord(record);
     if (problems.length) {
@@ -1117,13 +1314,15 @@ function createController(rootEl, state, actions) {
     try {
       await db.saveHighlight({ ...record });
     } catch (_error) {
-      setStatus(
-        'The highlight could not be saved. Check your browser storage settings and try again.',
-        { assertive: true },
-      );
+      if (isCurrent(owner)) {
+        setStatus(
+          'The highlight could not be saved. Check your browser storage settings and try again.',
+          { assertive: true },
+        );
+      }
       return null;
     }
-    if (disposed || bookId() !== record.bookId) {
+    if (!isCurrent(owner)) {
       return record;
     }
     highlights = highlights.filter((entry) => entry.id !== record.id).concat(record);
@@ -1133,11 +1332,47 @@ function createController(rootEl, state, actions) {
     return record;
   }
 
+  function chapterHref(index) {
+    const href = chapters()[index]?.href;
+    return isHref(href) ? href : undefined;
+  }
+
+  function anchoredInRenderedText(record, chapter, capturedText) {
+    const container = chapterRoot(record.chapterIndex);
+    if (!container) {
+      return false;
+    }
+    const rendered = textPositions(container);
+    if (record.endOffset > rendered.length) {
+      return false;
+    }
+    if (partsOf(rendered.slice(record.startOffset, record.endOffset)) !== record.quote) {
+      return false;
+    }
+    // A chapter that now has a different href is a different document, even if
+    // its text happens to match.
+    if (
+      isHref(record.chapterHref) &&
+      isHref(chapter?.href) &&
+      record.chapterHref !== chapter.href
+    ) {
+      return false;
+    }
+    // The prefix/suffix were taken from the text as it was before our own
+    // preview wrappers, so check them against that text, not the live DOM.
+    return (
+      capturedText === undefined ||
+      (capturedText.slice(0, record.startOffset).endsWith(record.prefix || '') &&
+        capturedText.slice(record.endOffset).startsWith(record.suffix || ''))
+    );
+  }
+
   async function removeHighlight(id) {
     const highlight = highlightById(id);
     if (!highlight) {
       return false;
     }
+    const owner = bookId();
     const db = library();
     if (typeof db?.deleteHighlight !== 'function') {
       setStatus(
@@ -1149,15 +1384,19 @@ function createController(rootEl, state, actions) {
     try {
       await db.deleteHighlight(highlight.id);
     } catch (_error) {
-      setStatus('The highlight could not be removed. Try again.', { assertive: true });
+      if (isCurrent(owner)) {
+        setStatus('The highlight could not be removed. Try again.', { assertive: true });
+      }
       return false;
     }
-    if (disposed || bookId() !== highlight.bookId) {
+    if (!isCurrent(owner)) {
       return true;
     }
     highlights = highlights.filter((entry) => entry.id !== highlight.id);
-    pending = null;
-    closePopover();
+    if (pending?.id === highlight.id) {
+      pending = null;
+      closePopover();
+    }
     repaint();
     renderSidebar();
     setStatus('Highlight removed.');
@@ -1169,6 +1408,7 @@ function createController(rootEl, state, actions) {
     if (!highlight) {
       return null;
     }
+    const owner = bookId();
     const db = requireStorage();
     if (!db) {
       return null;
@@ -1182,14 +1422,18 @@ function createController(rootEl, state, actions) {
     try {
       await db.saveHighlight({ ...updated });
     } catch (_error) {
-      setStatus('The note could not be saved. Try again.', { assertive: true });
+      if (isCurrent(owner)) {
+        setStatus('The note could not be saved. Try again.', { assertive: true });
+      }
       return null;
     }
-    if (disposed || bookId() !== updated.bookId) {
+    if (!isCurrent(owner)) {
       return updated;
     }
     highlights = highlights.map((entry) => (entry.id === id ? updated : entry));
-    pending = null;
+    if (pending?.id === id) {
+      pending = null;
+    }
     renderSidebar();
     setStatus('Note saved.');
     return updated;
@@ -1352,36 +1596,41 @@ function createController(rootEl, state, actions) {
     if (typeof win.setTimeout === 'function') {
       focusTimer = win.setTimeout(() => {
         focusTimer = null;
-        element.classList.remove(FOCUS_CLASS);
+        // destroy() clears the timer; a detached element is skipped anyway.
+        if (!disposed) {
+          element.classList.remove(FOCUS_CLASS);
+        }
       }, FOCUS_CLEAR_DELAY_MS);
     }
   }
 
-  /** Finds the stored anchor, or the same quote elsewhere if the text moved. */
+  /**
+   * Finds the stored anchor, or the same quote elsewhere if the text moved.
+   * A match at the stored offsets also needs its stored context when another
+   * identical quote exists, so a duplicated quote never silently jumps to the
+   * wrong copy.
+   */
   function locate(highlight, container) {
     const positions = textPositions(container);
-    const total = positions.length;
     const quote = String(highlight.quote || '');
     if (!quote) {
       return null;
     }
     const start = integerAtLeastZero(highlight.startOffset);
-    const end = integerAtLeastZero(highlight.endOffset);
-    if (end > total || end <= start) {
-      return null;
-    }
-    if (partsOf(positions.slice(start, end)) === quote) {
-      return { start, end, exact: true };
-    }
-    // The text changed: look for the quote, preferring the closest match whose
-    // surrounding context still agrees.
     const text = partsOf(positions);
     const candidates = [];
     for (let at = text.indexOf(quote); at !== -1; at = text.indexOf(quote, at + 1)) {
       candidates.push(at);
     }
     const fits = candidates.filter((at) => contextMatches(text, at, at + quote.length, highlight));
-    const best = fits.length ? fits : candidates.length === 1 ? candidates : [];
+    const atStored = text.slice(start, start + quote.length) === quote ? start : -1;
+    if (atStored !== -1 && (candidates.length <= 1 || fits.includes(atStored))) {
+      return { start: atStored, end: atStored + quote.length, exact: true };
+    }
+    // The stored offsets no longer hold the quote: prefer the copy whose
+    // context still agrees, and only fall back to the closest match when the
+    // quote is unique. A duplicated quote without context is never guessed.
+    const best = fits.length ? fits : atStored === -1 && candidates.length === 1 ? candidates : [];
     if (!best.length) {
       return null;
     }
@@ -1396,11 +1645,15 @@ function createController(rootEl, state, actions) {
     if (!highlight) {
       return false;
     }
+    const owner = bookId();
     const index = integerAtLeastZero(highlight.chapterIndex, -1);
     if (index < 0 || index >= chapters().length) {
       setStatus('That highlight points to a chapter this book no longer has.', { assertive: true });
       return false;
     }
+    const token = ++jumpToken;
+    const current = () => isCurrent(owner) && token === jumpToken;
+    const label = chapterLabel(index);
     closePopover();
     win.getSelection?.()?.removeAllRanges();
     pending = null;
@@ -1412,42 +1665,56 @@ function createController(rootEl, state, actions) {
       try {
         await Promise.resolve(actions.goToChapter(index));
       } catch (_error) {
-        setStatus('The reader could not open that chapter.', { assertive: true });
+        if (current()) {
+          setStatus('The reader could not open that chapter.', { assertive: true });
+        }
+        return false;
+      }
+      if (!current()) {
         return false;
       }
     }
 
     return new Promise((resolve) => {
       const attempt = (remaining) => {
-        if (disposed) {
+        // The book changed, the controller was destroyed, or a newer jump
+        // started: stop without touching status or the reader.
+        if (!current()) {
           resolve(false);
           return;
         }
         const container = chapterRoot(index);
         const location = container ? locate(highlight, container) : null;
         if (location) {
-          if (!location.exact) {
+          if (
+            !location.exact &&
+            anchoredInRenderedText(
+              { ...highlight, startOffset: location.start, endOffset: location.end },
+              chapters()[index],
+            )
+          ) {
             // The stored anchor no longer matches the text, so repainting skips
             // this highlight. Paint it where it was found so the reader can see
             // what is being jumped to.
             try {
-              const found = rangeForAnchor(container, location.start, location.end);
-              if (
-                found &&
-                !container.querySelector(
-                  `mark[${HIGHLIGHT_ID_ATTRIBUTE}="${cssAttributeValue(highlight.id)}"]`,
-                )
-              ) {
-                wrapRange(found, MARK_CLASS, highlight.id, highlight.color);
-              }
+              wrapPortions(
+                container,
+                MARK_CLASS,
+                highlight.id,
+                highlight.color,
+                location.start,
+                location.end,
+              );
             } catch (error) {
               win.console?.warn?.('Could not paint the relocated highlight.', error);
             }
           }
-          const mark = rootEl.querySelector(
-            `mark.${MARK_CLASS}[${HIGHLIGHT_ID_ATTRIBUTE}="${cssAttributeValue(highlight.id)}"]`,
-          );
-          flash(mark || container);
+          const marks = [
+            ...rootEl.querySelectorAll(
+              `mark.${MARK_CLASS}[${HIGHLIGHT_ID_ATTRIBUTE}="${cssAttributeValue(highlight.id)}"]`,
+            ),
+          ];
+          flash(marks[0] || container);
           setStatus(
             location.exact ? '' : 'The chapter changed, so the highlight was located by its text.',
             {
@@ -1459,7 +1726,7 @@ function createController(rootEl, state, actions) {
         }
         if (remaining <= 0) {
           setStatus(
-            `The highlighted text is no longer in ${chapterLabel(index)}. Its note is still in the list.`,
+            `The highlighted text is no longer in ${label}. Its note is still in the list.`,
             {
               assertive: true,
             },
@@ -1552,8 +1819,19 @@ function createController(rootEl, state, actions) {
 
   return {
     refresh(nextBookId) {
+      if (disposed) {
+        return;
+      }
       closePopover();
       pending = null;
+      clearPreview();
+      if (nextBookId !== undefined && nextBookId !== bookId()) {
+        // The book changed: any jump still retrying belongs to the previous
+        // book. A refresh that only re-renders the current book (for example
+        // after the reader swapped chapter markup mid-jump) must not cancel a
+        // jump that is still resolving.
+        jumpToken++;
+      }
       if (nextBookId !== undefined) {
         state.bookId = nextBookId;
       }
@@ -1565,15 +1843,24 @@ function createController(rootEl, state, actions) {
       }
       disposed = true;
       loadToken++;
+      jumpToken++;
       for (const remove of removals.splice(0)) {
         remove();
       }
       if (focusTimer !== null && typeof win.clearTimeout === 'function') {
         win.clearTimeout(focusTimer);
+        focusTimer = null;
       }
       downloadUrls.forEach(releaseDownload);
       clearPreview();
       clearMarks();
+      for (const root of rootEl.querySelectorAll(
+        '[data-chapter-index], [data-chapter-content], [id^="chapter-panel-"]',
+      )) {
+        root.normalize();
+      }
+      popover?.removeEventListener('click', onPopoverClick);
+      popover?.removeEventListener('keydown', onPopoverKeyDown);
       popover?.remove();
       sidebar?.aside.removeEventListener('click', onSidebarClick);
       sidebar?.aside.remove();

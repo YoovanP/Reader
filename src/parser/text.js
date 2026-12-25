@@ -92,6 +92,21 @@ function wrapParagraphs(htmlLike) {
   return `<p>${content}</p>`;
 }
 
+/**
+ * True when rendered content carries no visible text. Markdown that renders
+ * only whitespace, empty paragraphs, or empty headings is not readable, and
+ * `<p></p>` must not pass as a chapter. Indentation survives Markdown
+ * rendering, and `&nbsp;` decodes to a non-breaking space that `trim()` does
+ * not remove, so both are treated as blank.
+ */
+function hasReadableText(content) {
+  const text = String(content ?? '')
+    .replace(/<[^>]*>/g, '')
+    .replace(/&nbsp;|&#160;/gi, ' ')
+    .replace(/\s/g, '');
+  return text.length > 0;
+}
+
 function splitTextChapters(text, titlePrefix = 'Section') {
   const byHeading = text.split(/\n(?=#\s|CHAPTER\s+\d+|Chapter\s+\d+)/g).filter(Boolean);
   if (byHeading.length > 1) {
@@ -220,14 +235,17 @@ export async function parseTextFormats(arrayBuffer, fileName) {
 
   if (['md', 'markdown'].includes(ext)) {
     const mdChunks = raw.split(/\n(?=#\s|##\s|###\s|CHAPTER\s+\d+|Chapter\s+\d+)/g).filter(Boolean);
-    const chapters = (mdChunks.length ? mdChunks : [raw]).map((chunk, idx) => {
-      const html = wrapParagraphs(markdownToHtml(chunk));
-      return {
-        title: `Section ${idx + 1}`,
-        content: html,
-        originalContent: html,
-      };
-    });
+    const chapters = (mdChunks.length ? mdChunks : [raw])
+      .map((chunk, idx) => {
+        const html = wrapParagraphs(markdownToHtml(chunk));
+        return {
+          title: `Section ${idx + 1}`,
+          content: html,
+          originalContent: html,
+        };
+      })
+      .filter((chapter) => hasReadableText(chapter.content));
+    // A file of blank lines, or headings with no text under them, is empty.
     return requireChapters({ chapters, toc: [] }, name);
   }
 
