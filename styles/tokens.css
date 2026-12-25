@@ -51,8 +51,20 @@ body {
   transition: background var(--transition), color var(--transition);
 }
 
-body.hide-toolbar #toolbar {
-  display: none;
+body.hide-toolbar #toolbar,
+body.hide-toolbar #chapter-nav,
+body.hide-toolbar #tts-controls,
+body.hide-toolbar #progress-bar-container,
+body.hide-toolbar #rsvp-controls,
+body.hide-toolbar #rot-controls,
+body.hide-toolbar #toc-sidebar,
+body.hide-toolbar .highlights-toggle-host,
+body.hide-toolbar .highlights-sidebar {
+  display: none !important;
+}
+
+body.hide-toolbar #reader-area {
+  padding-bottom: 0;
 }
 
 #restore-toolbar-btn {

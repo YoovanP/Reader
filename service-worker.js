@@ -1,4 +1,4 @@
-const CACHE_NAME = 'readrot-v18';
+const CACHE_NAME = 'readrot-v19';
 
 const APP_SHELL = [
   './',
