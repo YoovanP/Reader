@@ -66,7 +66,33 @@ const FOCUS_CLEAR_DELAY_MS = 2000;
 
 const STYLE_ID = 'readrot-highlights-styles';
 const STYLES = `
-.highlights-toggle-host { display: flex; justify-content: flex-end; }
+.highlights-toggle-host {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  display: flex;
+  justify-content: flex-end;
+  padding: 0.65rem 1.25rem 0;
+  pointer-events: none;
+}
+.highlights-toggle-host > button {
+  pointer-events: auto;
+  min-height: 34px;
+  padding: 0.35rem 0.7rem;
+  border: 1px solid var(--border, var(--border-color, rgba(127, 127, 127, 0.4)));
+  border-radius: var(--radius, 4px);
+  background: var(--surface, var(--surface-color, Canvas));
+  color: var(--text, var(--text-color, CanvasText));
+  font: inherit;
+  font-size: 0.85rem;
+  line-height: 1.2;
+  cursor: pointer;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.18);
+}
+.highlights-toggle-host > button:hover {
+  border-color: var(--accent, var(--accent-base, currentColor));
+  color: var(--accent, var(--accent-base, currentColor));
+}
 .highlight-popover {
   position: fixed;
   z-index: 70;
@@ -75,10 +101,10 @@ const STYLES = `
   gap: 6px;
   max-width: min(320px, calc(100vw - 16px));
   padding: 8px;
-  border: 1px solid var(--border-color, rgba(127, 127, 127, 0.4));
-  border-radius: 10px;
-  background: var(--surface-color, Canvas);
-  color: var(--text-color, CanvasText);
+  border: 1px solid var(--border, var(--border-color, rgba(127, 127, 127, 0.4)));
+  border-radius: 8px;
+  background: var(--surface, var(--surface-color, Canvas));
+  color: var(--text, var(--text-color, CanvasText));
   box-shadow: 0 10px 32px rgba(0, 0, 0, 0.28);
   font: inherit;
   font-size: 0.85rem;
@@ -89,15 +115,16 @@ const STYLES = `
 .highlights-sidebar button {
   min-height: 32px;
   padding: 4px 10px;
-  border: 1px solid var(--border-color, rgba(127, 127, 127, 0.4));
-  border-radius: 8px;
+  border: 1px solid var(--border, var(--border-color, rgba(127, 127, 127, 0.4)));
+  border-radius: var(--radius, 6px);
   background: transparent;
   color: inherit;
   font: inherit;
   cursor: pointer;
 }
 .highlight-popover button:focus-visible,
-.highlights-sidebar button:focus-visible { outline: 2px solid var(--accent-base, currentColor); outline-offset: 1px; }
+.highlights-sidebar button:focus-visible,
+.highlights-toggle-host > button:focus-visible { outline: 2px solid var(--accent, var(--accent-base, currentColor)); outline-offset: 1px; }
 .highlight-popover label { display: flex; flex-direction: column; gap: 4px; }
 .highlight-popover select,
 .highlight-popover textarea,
@@ -105,7 +132,7 @@ const STYLES = `
   font: inherit;
   color: inherit;
   background: transparent;
-  border: 1px solid var(--border-color, rgba(127, 127, 127, 0.4));
+  border: 1px solid var(--border, var(--border-color, rgba(127, 127, 127, 0.4)));
   border-radius: 6px;
   padding: 4px 6px;
 }
@@ -116,10 +143,21 @@ mark.reader-highlight[data-highlight-color="pink"] { --highlight-color: rgba(255
 /* Each text portion is its own mark; adjacent portions stay flush. */
 mark.reader-highlight + mark.reader-highlight { margin-left: 0; }
 mark.reader-highlight-preview { background: rgba(120, 170, 255, 0.4); }
-mark.reader-highlight-focus { outline: 2px solid var(--accent-base, currentColor); outline-offset: 2px; }
+mark.reader-highlight-focus { outline: 2px solid var(--accent, var(--accent-base, currentColor)); outline-offset: 2px; }
 .highlights-status { margin: 0; font-size: 0.8rem; opacity: 0.85; }
 .highlights-status:empty { display: none; }
-.highlights-sidebar { display: flex; flex-direction: column; gap: 8px; }
+.highlights-sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: min(var(--reading-width, 680px), calc(100% - 2rem));
+  margin: 0.5rem auto 0;
+  padding: 0.85rem;
+  border: 1px solid var(--border, var(--border-color, rgba(127, 127, 127, 0.4)));
+  border-radius: 8px;
+  background: var(--surface, var(--surface-color, Canvas));
+  color: var(--text, var(--text-color, CanvasText));
+}
 .highlights-sidebar.hidden { display: none; }
 .highlights-sidebar-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .highlights-sidebar-header h3 { margin: 0; }

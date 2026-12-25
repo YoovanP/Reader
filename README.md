@@ -122,7 +122,7 @@ You can add your own HTTPS OPDS catalog endpoints. Custom sources are saved in `
 ```text
 index.html                  Entry page (DOM contract, CSP, CDN script tags)
 manifest.webmanifest        PWA manifest
-service-worker.js           Offline shell caching (readrot-v17)
+service-worker.js           Offline shell caching (readrot-v18)
 playwright.config.js        Playwright E2E configuration
 vitest.config.js            Vitest unit test configuration
 eslint.config.js            ESLint flat config

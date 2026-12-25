@@ -43,13 +43,13 @@
 #classic-reader {
   max-width: var(--reading-width);
   margin: 0 auto;
-  padding: 2rem 1rem 7rem;
+  padding: 1.5rem 1.25rem 3rem;
   font-family: var(--font-main);
   font-size: var(--font-size);
   line-height: var(--line-height);
   color: var(--font-color);
   letter-spacing: var(--letter-spacing);
-  background: var(--reader-bg);
+  background: transparent;
   display: none;
   transition: opacity var(--transition);
 }

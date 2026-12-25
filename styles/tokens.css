@@ -274,16 +274,23 @@ body.hide-toolbar #restore-toolbar-btn {
 }
 
 #toolbar {
-  min-height: 56px;
+  min-height: 52px;
   border-bottom: 1px solid var(--border);
   display: flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: 0.45rem;
   background: var(--surface);
-  padding: 0.45rem 0.75rem;
-  padding-left: max(0.75rem, env(safe-area-inset-left));
-  padding-right: max(0.75rem, env(safe-area-inset-right));
+  padding: 0.45rem 0.85rem;
+  padding-left: max(0.85rem, env(safe-area-inset-left));
+  padding-right: max(0.85rem, env(safe-area-inset-right));
   flex-wrap: wrap;
+}
+
+#toolbar button,
+#toolbar select {
+  font-size: 0.85rem;
+  padding: 0.35rem 0.7rem;
+  line-height: 1.2;
 }
 
 .upload-menu {
@@ -422,9 +429,9 @@ select option {
   position: relative;
   overflow: auto;
   -webkit-overflow-scrolling: touch;
-  background: var(--bg);
+  background: var(--reader-bg, var(--bg));
   overscroll-behavior: contain;
-  padding-bottom: 5.5rem;
+  padding-bottom: 1.5rem;
 }
 
 #reader-area.mode-rsvp {
