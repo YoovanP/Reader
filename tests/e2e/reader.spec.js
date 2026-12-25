@@ -281,9 +281,10 @@ test.describe('EPUB import', () => {
     // EPUB images are resolved to blob: or data: URLs by the parser.
     expect(src).toMatch(/^(blob:|data:image\/)/);
 
-    // The image actually loads (naturalWidth > 0).
-    const naturalWidth = await img.evaluate((el) => el.naturalWidth);
-    expect(naturalWidth).toBeGreaterThan(0);
+    // Wait for the lazy-loaded image to finish decoding (naturalWidth > 0).
+    await expect
+      .poll(() => img.evaluate((el) => (el.complete ? el.naturalWidth : 0)), { timeout: 10_000 })
+      .toBeGreaterThan(0);
 
     expect(errors).toEqual([]);
   });
