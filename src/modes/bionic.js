@@ -201,7 +201,13 @@ export function render(readerState = null) {
   if (!instance) {
     return null;
   }
-  return renderClassicReader(instance.root, readerState || instance.state, {
+  const source = readerState || instance.state;
+  const nextState = {
+    ...(source && typeof source === 'object' ? source : {}),
+    mode: 'bionic',
+    applyTransform: formatMarkup,
+  };
+  return renderClassicReader(instance.root, nextState, {
     bodyClass: 'bionic',
   });
 }

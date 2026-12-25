@@ -587,14 +587,20 @@ describe('fetchBookFromUrl', () => {
     vi.unstubAllGlobals();
   });
 
-  it('rejects active or local URL schemes before fetching', async () => {
+  it('rejects active, HTTP, credentialed, or local URL schemes before fetching', async () => {
     const fetchImpl = vi.fn();
     vi.stubGlobal('fetch', fetchImpl);
     await expect(SourceManager.fetchBookFromUrl('javascript:alert(1)')).rejects.toThrow(
-      /Only HTTP and HTTPS book URLs are supported/,
+      /Only HTTPS book URLs are supported/,
+    );
+    await expect(SourceManager.fetchBookFromUrl('http://example.org/book.epub')).rejects.toThrow(
+      /Only HTTPS book URLs are supported/,
+    );
+    await expect(SourceManager.fetchBookFromUrl('https://user:pass@example.org/book.epub')).rejects.toThrow(
+      /embedded credentials/,
     );
     await expect(SourceManager.fetchBookFromUrl('not a url')).rejects.toThrow(
-      /Enter a valid HTTP or HTTPS URL/,
+      /Enter a valid HTTPS URL/,
     );
     expect(fetchImpl).not.toHaveBeenCalled();
   });

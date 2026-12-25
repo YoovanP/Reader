@@ -13,39 +13,37 @@ import * as rot from './modes/rot.js';
 import { createTTS } from './modes/tts.js';
 import { KeyManager } from './ai/keys.js';
 import { streamSlopify } from './ai/slopify.js';
+
+const $ = (id) => document.getElementById(id);
+const activeBookId = () => AppState.book?.libraryId || AppState.book?.fileId || AppState.book?.id;
 let settingsCtl, libraryCtl, toolbarCtl, uploadCtl, highlightsCtl;
 let activeMode = null, aiController = null, wakeLock = null;
 initStorage();
 applySettingsToDOM();
 initOverlayAccessibility();
-for (const id of ['rsvp-reader', 'rsvp-controls', 'rot-controls']) document.getElementById(id)?.remove();
-const rsvpMount = document.createElement('div');
-rsvpMount.id = 'rsvp-mount';
-document.getElementById('reader-area')?.appendChild(rsvpMount);
+for (const id of ['rsvp-reader', 'rsvp-controls', 'rot-controls']) $(id)?.remove();
+const rsvpMount = Object.assign(document.createElement('div'), { id: 'rsvp-mount' });
+$('reader-area')?.appendChild(rsvpMount);
 const tts = createTTS({
   onStateChange: (s) => {
-    const el = document.getElementById('tts-status');
-    if (el) el.textContent = s.unavailable ? 'Speech unavailable.'
-      : s.state === 'playing' ? `Reading ${s.index + 1}/${s.total}`
-      : s.state === 'paused' ? 'Paused' : '';
+    const el = $('tts-status');
+    if (el) el.textContent = s.unavailable ? 'Speech unavailable.' : s.state === 'playing' ? `Reading ${s.index + 1}/${s.total}` : s.state === 'paused' ? 'Paused' : '';
   },
 });
 function wireTTS() {
-  const controls = document.getElementById('tts-controls');
+  const controls = $('tts-controls');
   if (!controls) return;
   controls.hidden = false;
-  const select = document.getElementById('tts-voice');
-  const refreshVoices = () => select && select.replaceChildren(...tts.getVoices().map((v) =>
+  const select = $('tts-voice');
+  const refreshVoices = () => select?.replaceChildren(...tts.getVoices().map((v) =>
     Object.assign(document.createElement('option'), { value: v.voiceURI, textContent: v.name })));
   refreshVoices();
   globalThis.speechSynthesis?.addEventListener?.('voiceschanged', refreshVoices);
-  document.getElementById('tts-play')?.addEventListener('click', () => {
-    tts.play(AppState.mode === 'rsvp' ? rsvpMount : document.getElementById('classic-reader'));
-  });
-  document.getElementById('tts-pause')?.addEventListener('click', () => tts.pause());
-  document.getElementById('tts-stop')?.addEventListener('click', () => tts.stop());
+  $('tts-play')?.addEventListener('click', () => tts.play(AppState.mode === 'rsvp' ? rsvpMount : $('classic-reader')));
+  $('tts-pause')?.addEventListener('click', () => tts.pause());
+  $('tts-stop')?.addEventListener('click', () => tts.stop());
   select?.addEventListener('change', (e) => tts.setVoice(e.target.value));
-  document.getElementById('tts-rate')?.addEventListener('input', (e) => tts.setRate(Number(e.target.value)));
+  $('tts-rate')?.addEventListener('input', (e) => tts.setRate(Number(e.target.value)));
 }
 function abortAI() {
   aiController?.abort();
@@ -67,48 +65,57 @@ function teardownMode() {
 function updateModeVisibility() {
   const mode = AppState.mode;
   const hasBook = AppState.chapters.length > 0;
-  const classicEl = document.getElementById('classic-reader');
+  const classicEl = $('classic-reader');
   if (classicEl) classicEl.style.display = mode === 'rsvp' ? 'none' : 'block';
-  rsvpMount.style.display = mode === 'rsvp' ? 'block' : 'none';
-  document.getElementById('reader-area')?.classList.toggle('mode-rsvp', mode === 'rsvp');
-  document.getElementById('drop-zone')?.classList.toggle('hidden', hasBook);
-  document.getElementById('chapter-nav')?.classList.toggle('hidden', mode === 'rsvp' || !hasBook);
+  rsvpMount.style.display = mode === 'rsvp' ? 'flex' : 'none';
+  $('reader-area')?.classList.toggle('mode-rsvp', mode === 'rsvp');
+  $('drop-zone')?.classList.toggle('hidden', hasBook);
+  $('chapter-nav')?.classList.toggle('hidden', mode === 'rsvp' || !hasBook);
   const scope = mode === 'rsvp' ? rsvpMount : classicEl;
-  scope?.querySelectorAll('#rsvp-reader, #rsvp-controls, #rot-controls').forEach((el) => {
-    el.style.display = 'flex';
-  });
+  scope?.querySelectorAll('#rsvp-reader, #rsvp-controls, #rot-controls').forEach((el) => { el.style.display = 'flex'; });
+}
+function renderRot(html) {
+  const host = $('classic-reader');
+  if (!host) return;
+  const body = host.querySelector('#rot-content') || host.appendChild(Object.assign(document.createElement('div'), { id: 'rot-content', className: 'rot-content' }));
+  const idx = AppState.currentChapter;
+  body.innerHTML = `<section id="chapter-panel-${idx}" class="chapter-section" data-chapter-index="${idx}">${classic.sanitizeForInsertion(html)}</section>`;
 }
 function mountMode() {
   const name = AppState.mode;
   if (!MODES[name] || !AppState.chapters.length) return;
-  const container = name === 'rsvp' ? rsvpMount : document.getElementById('classic-reader');
+  const container = name === 'rsvp' ? rsvpMount : $('classic-reader');
   if (!container) return;
   activeMode = name;
-  MODES[name].mount(container, AppState.chapters[AppState.currentChapter], AppState);
+  const state = name === 'rot' ? { ...AppState, render: ({ content }) => renderRot(content) } : AppState;
+  MODES[name].mount(container, AppState.chapters[AppState.currentChapter], state);
   updateModeVisibility();
 }
+
 function setMode(mode) {
   if (!MODES[mode] || mode === AppState.mode) return AppState.mode;
   teardownMode();
   AppState.mode = mode;
   AppState.rot.active = mode === 'rot';
-  const select = document.getElementById('mode-switcher');
+  const select = $('mode-switcher');
   if (select && select.value !== mode) select.value = mode;
   mountMode();
   toolbarCtl?.renderTOC();
   toolbarCtl?.updateChapterIndicator();
   return mode;
 }
+
 function goToChapter(index) {
   const total = AppState.chapters.length;
   if (!total) return 0;
   const next = Math.max(0, Math.min(total - 1, Number(index) || 0));
   if (next === AppState.currentChapter) return next;
-  saveReaderState();
   tts.stop();
   abortAI();
   if (AppState.mode === 'classic' || AppState.mode === 'bionic') {
     classic.goToChapter(next);
+    AppState.currentChapter = next;
+    saveReaderState();
   } else {
     AppState.currentChapter = next;
     AppState.rsvp.index = 0;
@@ -121,11 +128,12 @@ function goToChapter(index) {
   libraryCtl?.scheduleProgressUpdate(0);
   return next;
 }
+
 function renderReader() {
-  const area = document.getElementById('reader-area');
+  const area = $('reader-area');
   const scrollTop = area?.scrollTop || 0;
   if (AppState.mode === 'classic') {
-    classic.renderClassicReader(document.getElementById('classic-reader'), AppState);
+    classic.renderClassicReader($('classic-reader'), AppState);
   } else if (AppState.mode === 'bionic') {
     bionic.render(AppState);
   } else {
@@ -136,19 +144,24 @@ function renderReader() {
   toolbarCtl?.renderTOC();
   toolbarCtl?.updateChapterIndicator();
 }
+
 async function syncWakeLock() {
   const want = !!AppState.settings.keepAwake && document.visibilityState === 'visible' && 'wakeLock' in navigator;
-  if (!want) { try { await wakeLock?.release(); } catch { /* released */ } wakeLock = null; return; }
+  if (!want) {
+    try { await wakeLock?.release(); } catch { /* released */ }
+    wakeLock = null;
+    return;
+  }
   if (wakeLock) return;
   try {
     wakeLock = await navigator.wakeLock.request('screen');
     wakeLock.addEventListener('release', () => { wakeLock = null; });
   } catch { /* unavailable */ }
 }
-function toggleFullscreen() {
-  if (document.fullscreenElement) document.exitFullscreen?.();
-  else document.documentElement.requestFullscreen?.();
-}
+
+const toggleFullscreen = () =>
+  document.fullscreenElement ? document.exitFullscreen?.() : document.documentElement.requestFullscreen?.();
+
 function onBookLoaded(book, chapters, options = {}) {
   teardownMode();
   AppState.book = book;
@@ -159,12 +172,13 @@ function onBookLoaded(book, chapters, options = {}) {
   mountMode();
   toolbarCtl?.renderTOC();
   toolbarCtl?.updateChapterIndicator();
-  highlightsCtl?.refresh(book.libraryId || book.fileId || book.id);
+  highlightsCtl?.refresh(activeBookId());
   const st = options.resume?.scrollTop ?? 0;
-  if (st > 0) requestAnimationFrame(() => { const a = document.getElementById('reader-area'); if (a) a.scrollTop = st; });
+  if (st > 0) requestAnimationFrame(() => { const a = $('reader-area'); if (a) a.scrollTop = st; });
 }
+
 function wireControllers() {
-  settingsCtl = initSettings(document.getElementById('settings-drawer'), {
+  settingsCtl = initSettings($('settings-drawer'), {
     state: AppState,
     actions: {
       onTraversalChange: () => renderReader(),
@@ -179,7 +193,11 @@ function wireControllers() {
       importBackup: async (file) => {
         await importBackup(await file.text());
         settingsCtl?.sync();
+        syncWakeLock();
+        libraryCtl?.syncAvailability();
         libraryCtl?.render();
+        highlightsCtl?.refresh(activeBookId());
+        renderReader();
       },
       keyManager: KeyManager,
     },
@@ -197,52 +215,30 @@ function wireControllers() {
   });
   toolbarCtl = initToolbar(document.body, {
     state: AppState,
-    actions: {
-      manageModeBindings: true,
-      goToChapter,
-      renderReader,
-      setMode,
-      onFullscreen: toggleFullscreen,
-      onHistoryProgress: () => libraryCtl?.scheduleProgressUpdate(0),
-      stopSpeech: () => tts.stop(),
-      abortAI,
-    },
+    actions: { manageModeBindings: true, goToChapter, renderReader, setMode, onFullscreen: toggleFullscreen, onHistoryProgress: () => libraryCtl?.scheduleProgressUpdate(0), stopSpeech: () => tts.stop(), abortAI },
   });
-  libraryCtl = initLibrary(document.getElementById('library-overlay'), {
+  libraryCtl = initLibrary($('library-overlay'), {
     state: AppState,
-    actions: {
-      fileHandleDB: FileHandleDB,
-      openFile: (file, options) => uploadCtl.handleFile(file, options),
-      openPastedText: (text, title, options) => uploadCtl.handlePastedText(text, title, true, options),
-    },
+    actions: { fileHandleDB: FileHandleDB, openFile: (file, options) => uploadCtl.handleFile(file, options), openPastedText: (text, title, options) => uploadCtl.handlePastedText(text, title, true, options) },
   });
-  highlightsCtl = initHighlights(document.getElementById('reader-area'), {
-    state: AppState,
-    actions: { goToChapter, libraryDB: LibraryDB },
-  });
+  highlightsCtl = initHighlights($('reader-area'), { state: AppState, actions: { goToChapter, libraryDB: LibraryDB } });
 }
-function registerServiceWorker() {
-  if (!('serviceWorker' in navigator) || location.protocol === 'file:') return;
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register('./service-worker.js').catch(() => {});
-  });
+
+if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  window.addEventListener('load', () => { navigator.serviceWorker.register('./service-worker.js').catch(() => {}); });
 }
-window.addEventListener('pagehide', () => {
+window.addEventListener('pagehide', (event) => {
   tts.stop();
   abortAI();
   saveRsvpState();
   saveReaderState();
-  clearResources();
+  if (!event.persisted) clearResources();
 });
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'hidden') {
-    saveRsvpState();
-    saveReaderState();
-  }
+  if (document.visibilityState === 'hidden') { saveRsvpState(); saveReaderState(); }
   syncWakeLock();
 });
 wireTTS();
 wireControllers();
 updateModeVisibility();
 syncWakeLock();
-registerServiceWorker();

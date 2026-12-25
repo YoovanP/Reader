@@ -1,3 +1,24 @@
+#rsvp-mount {
+  position: absolute;
+  inset: 0;
+  display: none;
+  flex-direction: column;
+  background: var(--reader-bg);
+}
+
+#rsvp-mount #rsvp-reader {
+  position: relative;
+  inset: auto;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+#rsvp-mount #rsvp-controls {
+  position: relative;
+  z-index: 2;
+  flex-shrink: 0;
+}
+
 #rsvp-reader {
   position: absolute;
   inset: 0;

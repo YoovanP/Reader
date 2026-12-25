@@ -92,9 +92,17 @@ test('custom sources require HTTPS and no embedded credentials', () => {
   assert.equal(SourceManager.deleteCustomSource(saved.id, { storage }), null);
 });
 
-test('remote loading rejects active or local URL schemes before fetching', async () => {
+test('remote loading rejects active, HTTP, credentialed, or local URL schemes before fetching', async () => {
   await assert.rejects(
     SourceManager.fetchBookFromUrl('javascript:alert(1)'),
-    /Only HTTP and HTTPS book URLs are supported/,
+    /Only HTTPS book URLs are supported/,
+  );
+  await assert.rejects(
+    SourceManager.fetchBookFromUrl('http://example.org/book.epub'),
+    /Only HTTPS book URLs are supported/,
+  );
+  await assert.rejects(
+    SourceManager.fetchBookFromUrl('https://user:pass@example.org/book.epub'),
+    /embedded credentials/,
   );
 });

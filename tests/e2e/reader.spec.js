@@ -336,6 +336,8 @@ test.describe('reading modes', () => {
     await expect(page.locator('#rsvp-controls')).toBeVisible();
     await expect(page.locator('#rsvp-word')).toBeAttached();
     await expect(page.locator('#rsvp-play')).toBeVisible();
+    // Verify #rsvp-reader does not cover #rsvp-controls (real click must land).
+    await page.locator('#rsvp-play').click({ timeout: 5_000 });
 
     // Classic reader is hidden in RSVP mode.
     await expect(page.locator('#classic-reader')).toBeHidden();

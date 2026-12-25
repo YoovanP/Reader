@@ -797,25 +797,91 @@ export class SourceManager {
     try {
       parsedUrl = new URL(url);
     } catch (_error) {
-      throw new Error('Enter a valid HTTP or HTTPS URL.');
+      throw new Error('Enter a valid HTTPS URL.');
     }
 
-    if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
-      throw new Error('Only HTTP and HTTPS book URLs are supported.');
+    if (parsedUrl.protocol !== 'https:') {
+      throw new Error('Only HTTPS book URLs are supported.');
     }
+    if (parsedUrl.username || parsedUrl.password) {
+      throw new Error('Book URLs must not contain embedded credentials.');
+    }
+
+    const controller = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 30_000);
 
     try {
-      const response = await fetch(parsedUrl.href);
+      let currentUrl = parsedUrl.href;
+      let response;
+      for (let redirects = 0; ; redirects += 1) {
+        response = await fetch(currentUrl, {
+          method: 'GET',
+          credentials: 'omit',
+          redirect: 'manual',
+          signal: controller.signal,
+        });
+        if (response.type === 'opaqueredirect') {
+          cancelBody(response.body);
+          throw new Error('Remote redirect could not be verified safely.');
+        }
+        if (response.status >= 300 && response.status < 400) {
+          cancelBody(response.body);
+          const next = safeLink(response.headers?.get?.('location'), currentUrl);
+          if (!next || redirects >= CATALOG_MAX_REDIRECTS) {
+            throw new Error('Remote redirect was rejected or exceeded the limit.');
+          }
+          currentUrl = next;
+          continue;
+        }
+        break;
+      }
+
       if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
 
       const contentLength = Number(response.headers.get('content-length'));
       if (Number.isFinite(contentLength) && contentLength > REMOTE_BOOK_MAX_BYTES) {
+        cancelBody(response.body);
         throw new Error('This remote file is larger than the 100 MB safety limit.');
       }
-      const arrayBuffer = await response.arrayBuffer();
-      if (arrayBuffer.byteLength > REMOTE_BOOK_MAX_BYTES) {
-        throw new Error('This remote file is larger than the 100 MB safety limit.');
+
+      let arrayBuffer;
+      if (response.body && typeof response.body.getReader === 'function') {
+        const reader = response.body.getReader();
+        const chunks = [];
+        let total = 0;
+        try {
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            const chunk = value instanceof Uint8Array ? value : new Uint8Array(value);
+            total += chunk.byteLength;
+            if (total > REMOTE_BOOK_MAX_BYTES) {
+              await reader.cancel().catch(() => {});
+              throw new Error('This remote file is larger than the 100 MB safety limit.');
+            }
+            chunks.push(chunk);
+          }
+        } finally {
+          reader.releaseLock?.();
+        }
+        const merged = new Uint8Array(total);
+        let offset = 0;
+        for (const chunk of chunks) {
+          merged.set(chunk, offset);
+          offset += chunk.byteLength;
+        }
+        arrayBuffer = merged.buffer;
+      } else {
+        arrayBuffer = await response.arrayBuffer();
+        if (arrayBuffer.byteLength > REMOTE_BOOK_MAX_BYTES) {
+          throw new Error('This remote file is larger than the 100 MB safety limit.');
+        }
       }
+      const finalUrl = new URL(currentUrl);
       const contentType = (response.headers.get('content-type') || '')
         .split(';')[0]
         .trim()
@@ -823,7 +889,7 @@ export class SourceManager {
       const contentDisposition = response.headers.get('content-disposition') || '';
       const encodedName = contentDisposition.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
       const quotedName = contentDisposition.match(/filename="([^"]+)"/i)?.[1];
-      const pathName = parsedUrl.pathname.split('/').pop() || '';
+      const pathName = finalUrl.pathname.split('/').pop() || '';
       let fileName = encodedName || quotedName || pathName || 'downloaded-book';
       try {
         fileName = decodeURIComponent(fileName);
@@ -845,12 +911,20 @@ export class SourceManager {
       return { arrayBuffer, contentType, fileName };
     } catch (error) {
       console.error('Fetch from URL failed:', error);
-      if (error.message?.includes('100 MB safety limit')) {
+      if (
+        error.message?.includes('100 MB safety limit')
+        || error.message?.includes('redirect')
+      ) {
         throw error;
+      }
+      if (timedOut || isAbortError(error)) {
+        throw new Error('Fetching the remote file timed out.');
       }
       throw new Error(
         'Could not fetch file directly. This is likely due to CORS restrictions on the source site.',
       );
+    } finally {
+      clearTimeout(timer);
     }
   }
 }
