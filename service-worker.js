@@ -1,4 +1,4 @@
-const CACHE_NAME = 'readrot-v16';
+const CACHE_NAME = 'readrot-v17';
 
 const APP_SHELL = [
   './',
@@ -8,17 +8,32 @@ const APP_SHELL = [
   './icons/readrot-192.png',
   './icons/readrot-512.png',
   './icons/readrot.svg',
+  './styles/tokens.css',
+  './styles/layout.css',
+  './styles/modes.css',
   './src/main.js',
+  './src/ai/keys.js',
+  './src/ai/slopify.js',
   './src/modes/bionic.js',
+  './src/modes/classic.js',
   './src/modes/rot.js',
   './src/modes/rsvp.js',
+  './src/modes/tts.js',
   './src/parser/epub.js',
+  './src/parser/errors.js',
   './src/parser/pdf.js',
   './src/parser/text.js',
   './src/sources/manager.js',
   './src/sources/providers.js',
-  './src/ui/settings.js',
+  './src/ui/dom.js',
+  './src/ui/highlights.js',
+  './src/ui/inline-confirm.js',
+  './src/ui/library.js',
   './src/ui/overlay.js',
+  './src/ui/settings.js',
+  './src/ui/toolbar.js',
+  './src/ui/upload.js',
+  './src/utils/backup.js',
   './src/utils/html.js',
   './src/utils/library.js',
   './src/utils/storage.js',
@@ -29,6 +44,7 @@ const RUNTIME_ASSETS = [
   'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js',
   'https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js',
   'https://cdn.jsdelivr.net/npm/epubjs@0.3.93/dist/epub.min.js',
+  'https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.5.1/purify.min.js',
 ];
 
 const appShellUrls = new Set(APP_SHELL.map((path) => new URL(path, self.registration.scope).href));
@@ -61,7 +77,12 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil((async () => {
     const keys = await caches.keys();
-    await Promise.all(keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key)));
+    // Only purge ReadRot's own caches so unrelated same-origin caches are untouched.
+    await Promise.all(
+      keys
+        .filter((key) => key.startsWith('readrot-') && key !== CACHE_NAME)
+        .map((key) => caches.delete(key)),
+    );
     await self.clients.claim();
   })());
 });
@@ -71,12 +92,18 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  const requestUrl = new URL(event.request.url);
+  if (requestUrl.protocol !== 'http:' && requestUrl.protocol !== 'https:') {
+    // blob: and data: URLs (EPUB resources, scanned PDF pages) bypass the SW.
+    return;
+  }
+
   if (event.request.mode === 'navigate') {
     event.respondWith((async () => {
       const cache = await caches.open(CACHE_NAME);
       try {
         const response = await fetch(event.request);
-        if (response.ok) {
+        if (response.ok && requestUrl.origin === self.location.origin) {
           await cache.put(indexRequest, response.clone());
         }
         return response;
@@ -87,7 +114,6 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  const requestUrl = new URL(event.request.url);
   const isAppShell = requestUrl.origin === self.location.origin && appShellUrls.has(requestUrl.href);
   const isRuntimeAsset = runtimeUrls.has(requestUrl.href);
   if (!isAppShell && !isRuntimeAsset) {
@@ -96,7 +122,7 @@ self.addEventListener('fetch', (event) => {
 
   event.respondWith((async () => {
     const cache = await caches.open(CACHE_NAME);
-    const cached = await cache.match(event.request, { ignoreSearch: isAppShell });
+    const cached = await cache.match(event.request);
     if (cached) {
       return cached;
     }
